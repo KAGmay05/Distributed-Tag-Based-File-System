@@ -1,6 +1,7 @@
 package model
 
 import (
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -102,4 +103,127 @@ func expectInvalidQuery(t *testing.T, text string) {
 		}
 		t.Errorf("ParseQuery(%q) = %#v, %v; se esperaba %s", shown, got, err, api.InvalidQuery)
 	}
+}
+
+func TestParseRejectsQueriesWithoutPositivePart(t *testing.T) {
+	for _, text := range []string{"NOT a", "NOT (a OR b)", "NOT a AND NOT b", "a OR NOT b", "NOT NOT a"} {
+		expectInvalidQuery(t, text)
+	}
+}
+
+func TestMatchesEvaluatesAgainstRealTags(t *testing.T) {
+	cases := []struct {
+		text string
+		tags []string
+		want bool
+	}{
+		{"a", []string{"a"}, true},
+		{"a", []string{"b"}, false},
+		{"a AND b", []string{"a", "b"}, true},
+		{"a AND b", []string{"a"}, false},
+		{"a OR b", []string{"b"}, true},
+		{"a OR b", []string{"c"}, false},
+		{"a AND NOT b", []string{"a"}, true},
+		{"a AND NOT b", []string{"a", "b"}, false},
+		{"a AND (b OR NOT c)", []string{"a"}, true},
+		{"a AND (b OR NOT c)", []string{"a", "c"}, false},
+	}
+	for _, tc := range cases {
+		if got := Matches(mustParse(t, tc.text), tc.tags); got != tc.want {
+			t.Errorf("Matches(%q, %q) = %v, se esperaba %v", tc.text, tc.tags, got, tc.want)
+		}
+	}
+}
+
+func TestCandidatesCombineTheIndex(t *testing.T) {
+	cases := []struct {
+		text string
+		want map[string]bool
+	}{
+		{"a", set("f1", "f2")},
+		{"a AND b", set("f2")},
+		{"a OR b", set("f1", "f2", "f3")},
+		{"a AND (b OR c)", set("f2")},
+		{"a OR b AND c", set("f1", "f2")},
+		{"desconocida", set()},
+		// NOT nunca resta: quien decide es Matches.
+		{"a AND NOT b", set("f1", "f2")},
+		{"a AND (b OR NOT c)", set("f1", "f2")},
+	}
+	for _, tc := range cases {
+		got := Candidates(mustParse(t, tc.text), lookupIn(testIndex()))
+		if !maps.Equal(got, tc.want) {
+			t.Errorf("Candidates(%q) = %v, se esperaba %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestCandidatesDoNotChangeTheIndex(t *testing.T) {
+	index := testIndex()
+
+	for _, text := range []string{"a AND b", "a OR b", "a AND b AND c", "(a OR b) AND c"} {
+		Candidates(mustParse(t, text), lookupIn(index))
+	}
+
+	if !reflect.DeepEqual(index, testIndex()) {
+		t.Errorf("el índice cambió: %v", index)
+	}
+}
+
+func TestCandidatesNeverLeaveOutAFileThatMatches(t *testing.T) {
+	files := map[string][]string{
+		"f1": {"a"}, "f2": {"a", "b", "c"}, "f3": {"b"}, "f4": {"c"},
+		"f5": {"a", "c"}, "f6": {"b", "c"}, "f7": {},
+	}
+	index := map[string]map[string]bool{}
+	for fileID, tags := range files {
+		for _, tag := range tags {
+			if index[tag] == nil {
+				index[tag] = map[string]bool{}
+			}
+			index[tag][fileID] = true
+		}
+	}
+
+	for _, text := range []string{
+		"a", "a AND b", "a OR b AND c", "a AND NOT b", "NOT b AND (a OR c)",
+		"a AND (b OR NOT c)", "(a OR b) AND NOT (b AND c)", "c AND NOT a AND NOT b",
+	} {
+		expr := mustParse(t, text)
+		found := Candidates(expr, lookupIn(index))
+		for fileID, tags := range files {
+			if Matches(expr, tags) && !found[fileID] {
+				t.Errorf("%q: %s cumple la consulta pero no está entre los candidatos", text, fileID)
+			}
+		}
+	}
+}
+
+func testIndex() map[string]map[string]bool {
+	return map[string]map[string]bool{
+		"a": set("f1", "f2"),
+		"b": set("f2", "f3"),
+		"c": set("f2", "f4"),
+	}
+}
+
+func lookupIn(index map[string]map[string]bool) func(string) map[string]bool {
+	return func(tag string) map[string]bool { return index[tag] }
+}
+
+func set(fileIDs ...string) map[string]bool {
+	found := map[string]bool{}
+	for _, fileID := range fileIDs {
+		found[fileID] = true
+	}
+	return found
+}
+
+func mustParse(t *testing.T, text string) Expr {
+	t.Helper()
+	expr, err := ParseQuery(text)
+	if err != nil {
+		t.Fatalf("ParseQuery(%q): %v", text, err)
+	}
+	return expr
 }
