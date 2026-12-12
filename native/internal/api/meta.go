@@ -83,6 +83,16 @@ type QueryRequest struct {
 	Query string `json:"query"`
 }
 
+// ListRequest pide la lista de archivos, con o sin consulta.
+//
+// Query es un puntero porque el contrato distingue dos casos que con un string
+// llegarían iguales: sin consulta (nil, o el campo ausente en el JSON) se listan
+// todos los archivos vivos; una consulta vacía ("") es inválida y se rechaza con
+// InvalidQuery, como cualquier otra consulta mal escrita.
+type ListRequest struct {
+	Query *string `json:"query,omitempty"`
+}
+
 // FilesResponse lleva las fichas encontradas, ordenadas por ID.
 type FilesResponse struct {
 	Files []File `json:"files"`
