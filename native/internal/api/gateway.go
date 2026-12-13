@@ -13,6 +13,7 @@ const (
 	PathFileDeleteByQuery     = "/files/delete-by-query"
 	PathFileAddTagsByQuery    = "/files/add-tags-by-query"
 	PathFileRemoveTagsByQuery = "/files/remove-tags-by-query"
+	PathAuthCheck             = "/auth/check"
 )
 
 // PutRequest crea un archivo.
@@ -47,4 +48,8 @@ type FileInfo struct {
 // FileInfosResponse lleva los archivos encontrados, ordenados por ID.
 type FileInfosResponse struct {
 	Files []FileInfo `json:"files"`
+}
+
+type AuthCheckResponse struct {
+	User string `json:"user"`
 }
