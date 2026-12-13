@@ -21,11 +21,15 @@ const (
 	InvalidRequest     = "InvalidRequest"
 )
 
+const Unauthorized = "Unauthorized"
+
 // HTTPStatus devuelve el código HTTP que corresponde a un error.
 func HTTPStatus(name string) int {
 	switch name {
 	case InvalidTag, InvalidQuery, InvalidRequest:
 		return http.StatusBadRequest // 400
+	case Unauthorized:
+		return http.StatusUnauthorized // 401
 	case FileNotFound, ContentNotFound:
 		return http.StatusNotFound // 404
 	case FileIDConflict, IntentExpired:
