@@ -2,7 +2,10 @@ package meta
 
 import "time"
 
-const OpCreate = "create"
+const (
+	OpIntent = "intent"
+	OpCreate = "create"
+)
 
 type Command struct {
 	Op          string    `json:"op"`

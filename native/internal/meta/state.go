@@ -2,10 +2,13 @@ package meta
 
 import (
 	"slices"
+	"time"
 
 	"tagfs/internal/api"
 	"tagfs/internal/model"
 )
+
+const intentTTL = 10 * time.Minute
 
 type record struct {
 	FileID      string   `json:"file_id"`
@@ -37,16 +40,28 @@ func (r *record) file() api.File {
 	}
 }
 
+type intent struct {
+	ContentHash string    `json:"content_hash"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
 type State struct {
-	files map[string]*record
+	files   map[string]*record
+	intents map[string]intent
 }
 
 func NewState() *State {
-	return &State{files: make(map[string]*record)}
+	return &State{
+		files:   make(map[string]*record),
+		intents: make(map[string]intent),
+	}
 }
 
 func (s *State) Apply(cmd Command) (Result, error) {
+	s.dropExpiredIntents(cmd.Time)
 	switch cmd.Op {
+	case OpIntent:
+		return s.registerIntent(cmd)
 	case OpCreate:
 		return s.create(cmd)
 	}
@@ -62,6 +77,36 @@ func (s *State) Get(user, fileID string) (api.File, error) {
 		return api.File{}, err
 	}
 	return rec.file(), nil
+}
+
+func (s *State) ContentInUse() []string {
+	hashes := make([]string, 0, len(s.files)+len(s.intents))
+	for _, rec := range s.files {
+		if !rec.Deleted {
+			hashes = append(hashes, rec.ContentHash)
+		}
+	}
+	for _, pending := range s.intents {
+		hashes = append(hashes, pending.ContentHash)
+	}
+	slices.Sort(hashes)
+	return slices.Compact(hashes)
+}
+
+func (s *State) registerIntent(cmd Command) (Result, error) {
+	if cmd.FileID == "" || cmd.ContentHash == "" {
+		return Result{}, model.Errorf(api.InvalidRequest, "el aviso necesita file_id y content_hash")
+	}
+	s.intents[cmd.FileID] = intent{ContentHash: cmd.ContentHash, ExpiresAt: cmd.Time.Add(intentTTL)}
+	return Result{}, nil
+}
+
+func (s *State) dropExpiredIntents(now time.Time) {
+	for fileID, pending := range s.intents {
+		if !now.Before(pending.ExpiresAt) {
+			delete(s.intents, fileID)
+		}
+	}
 }
 
 func (s *State) create(cmd Command) (Result, error) {
@@ -89,6 +134,14 @@ func (s *State) create(cmd Command) (Result, error) {
 		}
 		return Result{FileID: existing.FileID, Version: existing.Version}, nil
 	}
+	pending, ok := s.intents[cmd.FileID]
+	if !ok {
+		return Result{}, model.Errorf(api.IntentExpired, "no hay un aviso vigente para %q", cmd.FileID)
+	}
+	if pending.ContentHash != cmd.ContentHash {
+		return Result{}, model.Errorf(api.InvalidRequest, "el aviso de %q es de otro contenido", cmd.FileID)
+	}
+	delete(s.intents, cmd.FileID)
 	s.files[cmd.FileID] = created
 	return Result{FileID: created.FileID, Version: created.Version}, nil
 }
