@@ -35,6 +35,7 @@ type IntentRequest struct {
 // CreateRequest pide crear la ficha cuando los bytes ya están guardados.
 type CreateRequest struct {
 	RequestID   string   `json:"request_id"`
+	User        string   `json:"user"`
 	FileID      string   `json:"file_id"`
 	Name        string   `json:"name"`
 	Tags        []string `json:"tags"`
@@ -50,12 +51,14 @@ type CreateResponse struct {
 
 // GetRequest pide la ficha de un archivo. Se contesta con File.
 type GetRequest struct {
+	User   string `json:"user"`
 	FileID string `json:"file_id"`
 }
 
 // TagsRequest agrega o quita etiquetas, según la dirección.
 type TagsRequest struct {
 	RequestID string   `json:"request_id"`
+	User      string   `json:"user"`
 	FileID    string   `json:"file_id"`
 	Tags      []string `json:"tags"`
 }
@@ -63,6 +66,7 @@ type TagsRequest struct {
 // RenameRequest cambia el nombre de un archivo.
 type RenameRequest struct {
 	RequestID string `json:"request_id"`
+	User      string `json:"user"`
 	FileID    string `json:"file_id"`
 	Name      string `json:"name"`
 }
@@ -70,6 +74,7 @@ type RenameRequest struct {
 // DeleteRequest elimina un archivo.
 type DeleteRequest struct {
 	RequestID string `json:"request_id"`
+	User      string `json:"user"`
 	FileID    string `json:"file_id"`
 }
 
@@ -80,7 +85,19 @@ type VersionResponse struct {
 
 // QueryRequest pide los archivos que cumplen una consulta.
 type QueryRequest struct {
+	User  string `json:"user"`
 	Query string `json:"query"`
+}
+
+// ListRequest pide la lista de archivos, con o sin consulta.
+//
+// Query es un puntero porque el contrato distingue dos casos que con un string
+// llegarían iguales: sin consulta (nil, o el campo ausente en el JSON) se listan
+// todos los archivos vivos del usuario; una consulta vacía ("") es inválida y se
+// rechaza con InvalidQuery, como cualquier otra consulta mal escrita.
+type ListRequest struct {
+	User  string  `json:"user"`
+	Query *string `json:"query,omitempty"`
 }
 
 // FilesResponse lleva las fichas encontradas, ordenadas por ID.
@@ -91,12 +108,14 @@ type FilesResponse struct {
 // DeleteByQueryRequest elimina los archivos que cumplen la consulta.
 type DeleteByQueryRequest struct {
 	RequestID string `json:"request_id"`
+	User      string `json:"user"`
 	Query     string `json:"query"`
 }
 
 // TagsByQueryRequest agrega o quita etiquetas a los que cumplen la consulta.
 type TagsByQueryRequest struct {
 	RequestID string   `json:"request_id"`
+	User      string   `json:"user"`
 	Query     string   `json:"query"`
 	Tags      []string `json:"tags"`
 }
