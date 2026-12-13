@@ -27,6 +27,11 @@ func createCmd(user, fileID string, tags ...string) Command {
 	}
 }
 
+func withRequestID(requestID string, cmd Command) Command {
+	cmd.RequestID = requestID
+	return cmd
+}
+
 func mustApply(t *testing.T, s *State, cmd Command) Result {
 	t.Helper()
 	result, err := s.Apply(cmd)
@@ -275,4 +280,77 @@ func TestExpiredIntentsAreDroppedByTheNextCommand(t *testing.T) {
 
 	mustApply(t, s, intentCmd("f2", "h2", t0.Add(intentTTL)))
 	wantInUse(t, s, "h2")
+}
+
+func TestRetryingAPutThroughAnotherGatewayGivesTheFirstFile(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, withRequestID("r1", createCmd("ana", "f1", "foto")))
+
+	// El otro gateway genera otro file_id y manda su propio aviso.
+	got := mustCreate(t, s, withRequestID("r1", createCmd("ana", "f2", "foto")))
+
+	if got != (Result{FileID: "f1", Version: 1}) {
+		t.Errorf("el reintento dio %+v, se esperaba f1 en la versión 1", got)
+	}
+	_, err := s.Get("ana", "f2")
+	wantError(t, err, api.FileNotFound)
+}
+
+func TestARepeatedRequestIDIsNotComparedWithTheFirstRequest(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, withRequestID("r1", createCmd("ana", "f1")))
+
+	other := withRequestID("r1", createCmd("ana", "f1"))
+	other.Name = "otra.jpg"
+	got := mustApply(t, s, other)
+
+	if got != (Result{FileID: "f1", Version: 1}) {
+		t.Errorf("Apply = %+v, se esperaba la respuesta del primero", got)
+	}
+	if name := mustGet(t, s, "ana", "f1").Name; name != "foto.jpg" {
+		t.Errorf("Name = %q, se esperaba foto.jpg", name)
+	}
+}
+
+func TestAnErrorIsRememberedToo(t *testing.T) {
+	s := NewState()
+	cmd := withRequestID("r1", createCmd("ana", "f1"))
+
+	_, first := s.Apply(cmd)
+	wantError(t, first, api.IntentExpired)
+
+	mustApply(t, s, intentCmd("f1", "h1", t0))
+	_, again := s.Apply(cmd)
+	wantError(t, again, api.IntentExpired)
+	if again.Error() != first.Error() {
+		t.Errorf("mensajes distintos: %q y %q", again, first)
+	}
+	_, err := s.Get("ana", "f1")
+	wantError(t, err, api.FileNotFound)
+
+	mustApply(t, s, withRequestID("r2", cmd))
+}
+
+func TestTheSameRequestIDFromTwoUsersDoesNotMix(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, withRequestID("r1", createCmd("ana", "f1")))
+
+	got := mustCreate(t, s, withRequestID("r1", createCmd("bea", "f2")))
+
+	if got.FileID != "f2" {
+		t.Errorf("bea recibió %+v, se esperaba su propio archivo f2", got)
+	}
+	mustGet(t, s, "bea", "f2")
+}
+
+func TestWithoutARequestIDNothingIsRemembered(t *testing.T) {
+	s := NewState()
+
+	_, err := s.Apply(createCmd("ana", "f1"))
+	wantError(t, err, api.IntentExpired)
+	mustCreate(t, s, createCmd("ana", "f1"))
+
+	if len(s.results) != 0 {
+		t.Errorf("results = %v, se esperaba vacío", s.results)
+	}
 }

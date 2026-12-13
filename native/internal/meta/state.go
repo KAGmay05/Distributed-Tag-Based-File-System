@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"errors"
 	"slices"
 	"time"
 
@@ -45,27 +46,73 @@ type intent struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
+type outcome struct {
+	Result  Result `json:"result"`
+	Error   string `json:"error,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+func (o outcome) replay() (Result, error) {
+	if o.Error == "" {
+		return o.Result, nil
+	}
+	return o.Result, &model.Error{Name: o.Error, Message: o.Message}
+}
+
 type State struct {
 	files   map[string]*record
 	intents map[string]intent
+	results map[string]map[string]outcome
 }
 
 func NewState() *State {
 	return &State{
 		files:   make(map[string]*record),
 		intents: make(map[string]intent),
+		results: make(map[string]map[string]outcome),
 	}
 }
 
 func (s *State) Apply(cmd Command) (Result, error) {
 	s.dropExpiredIntents(cmd.Time)
-	switch cmd.Op {
-	case OpIntent:
+	if cmd.Op == OpIntent {
 		return s.registerIntent(cmd)
+	}
+	if err := checkUser(cmd.User); err != nil {
+		return Result{}, err
+	}
+	if cmd.RequestID == "" {
+		return s.run(cmd)
+	}
+	if previous, ok := s.results[cmd.User][cmd.RequestID]; ok {
+		return previous.replay()
+	}
+	result, err := s.run(cmd)
+	s.remember(cmd.User, cmd.RequestID, result, err)
+	return result, err
+}
+
+func (s *State) run(cmd Command) (Result, error) {
+	switch cmd.Op {
 	case OpCreate:
 		return s.create(cmd)
 	}
 	return Result{}, model.Errorf(api.InvalidRequest, "operación desconocida: %q", cmd.Op)
+}
+
+func (s *State) remember(user, requestID string, result Result, err error) {
+	saved := outcome{Result: result}
+	if err != nil {
+		var contractErr *model.Error
+		if !errors.As(err, &contractErr) {
+			return
+		}
+		saved.Error, saved.Message = contractErr.Name, contractErr.Message
+	}
+	if s.results[user] == nil {
+		s.results[user] = make(map[string]outcome)
+	}
+	s.results[user][requestID] = saved
 }
 
 func (s *State) Get(user, fileID string) (api.File, error) {
@@ -110,9 +157,6 @@ func (s *State) dropExpiredIntents(now time.Time) {
 }
 
 func (s *State) create(cmd Command) (Result, error) {
-	if err := checkUser(cmd.User); err != nil {
-		return Result{}, err
-	}
 	if cmd.FileID == "" {
 		return Result{}, model.Errorf(api.InvalidRequest, "falta el file_id")
 	}
