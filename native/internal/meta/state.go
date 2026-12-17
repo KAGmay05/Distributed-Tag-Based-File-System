@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -74,6 +75,22 @@ func NewState() *State {
 		intents: make(map[string]intent),
 		results: make(map[string]map[string]outcome),
 	}
+}
+
+type stateJSON struct {
+	Files   map[string]*record                    `json:"files"`
+	Index   map[string]map[string]map[string]bool `json:"index"`
+	Intents map[string]intent                     `json:"intents"`
+	Results map[string]map[string]outcome         `json:"results"`
+}
+
+func (s *State) MarshalJSON() ([]byte, error) {
+	return json.Marshal(stateJSON{
+		Files:   s.files,
+		Index:   s.index,
+		Intents: s.intents,
+		Results: s.results,
+	})
 }
 
 func (s *State) Apply(cmd Command) (Result, error) {

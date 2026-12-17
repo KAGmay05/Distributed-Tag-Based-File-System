@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"reflect"
@@ -704,47 +705,79 @@ func TestTheIndexKeepsNothingThatIsNoLongerUsed(t *testing.T) {
 	}
 }
 
-func TestTheIndexAlwaysMatchesTheFiles(t *testing.T) {
-	random := rand.New(rand.NewSource(1))
+// randomCommands mezcla todas las operaciones de dos personas. El tiempo avanza,
+// algunos avisos se quedan sin create y caducan, y una de cada diez peticiones
+// repite otra anterior.
+func randomCommands(seed int64, steps int) []Command {
+	random := rand.New(rand.NewSource(seed))
 	users := []string{"ana", "bea"}
 	tags := []string{"foto", "viaje", "2024", "borrador"}
-	s := NewState()
+	now := time.Date(2026, 12, 14, 10, 0, 0, 123456789, time.FixedZone("", -5*60*60))
+	var commands []Command
 
-	for step := range 2000 {
+	for step := range steps {
+		now = now.Add(time.Duration(random.Int63n(int64(30 * time.Second))))
+		if step%10 == 9 {
+			again := commands[random.Intn(len(commands))]
+			again.Time = now
+			commands = append(commands, again)
+			continue
+		}
+
 		user := users[random.Intn(len(users))]
-		fileID := fmt.Sprintf("f%d", random.Intn(40))
+		fileID := fmt.Sprintf("f%d", random.Intn(10+step/10))
 		some := tags[:random.Intn(len(tags)+1)]
 		query := fmt.Sprintf("%s AND NOT %s", tags[random.Intn(len(tags))], tags[random.Intn(len(tags))])
-		switch random.Intn(8) {
-		case 0:
-			s.Apply(intentCmd(fileID, "h1", t0))
-			s.Apply(createCmd(user, fileID, some...))
-		case 1:
-			s.Apply(addTagsCmd(user, fileID, some...))
-		case 2:
-			s.Apply(removeTagsCmd(user, fileID, some...))
-		case 3:
-			s.Apply(renameCmd(user, fileID, fmt.Sprintf("%d.jpg", step)))
-		case 4:
-			if random.Intn(4) == 0 {
-				s.Apply(deleteCmd(user, fileID))
+		var cmd Command
+		switch random.Intn(16) {
+		case 0, 1, 2, 3, 4, 5:
+			intent := intentCmd(fileID, "h1", now)
+			commands = append(commands, intent)
+			if random.Intn(5) == 0 {
+				continue
 			}
-		case 5:
-			s.Apply(addTagsByQueryCmd(user, query, some...))
-		case 6:
-			s.Apply(removeTagsByQueryCmd(user, query, some...))
-		case 7:
-			if random.Intn(50) == 0 {
-				s.Apply(deleteByQueryCmd(user, query))
-			}
+			cmd = createCmd(user, fileID, some...)
+		case 6, 7:
+			cmd = addTagsCmd(user, fileID, some...)
+		case 8, 9:
+			cmd = removeTagsCmd(user, fileID, some...)
+		case 10, 11:
+			cmd = renameCmd(user, fileID, fmt.Sprintf("%d.jpg", step))
+		case 12:
+			cmd = deleteCmd(user, fileID)
+		case 13:
+			cmd = addTagsByQueryCmd(user, query, some...)
+		case 14:
+			cmd = removeTagsByQueryCmd(user, query, some...)
+		case 15:
+			cmd = deleteByQueryCmd(user, query)
 		}
+		cmd.Time = now
+		commands = append(commands, withRequestID(fmt.Sprintf("r%d", step), cmd))
+	}
+	return commands
+}
+
+func stateAsJSON(t *testing.T, s *State) string {
+	t.Helper()
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestTheIndexAlwaysMatchesTheFiles(t *testing.T) {
+	s := NewState()
+	for i, cmd := range randomCommands(1, 2000) {
+		s.Apply(cmd)
 
 		rebuilt := NewState()
 		for _, rec := range s.files {
 			rebuilt.addToIndex(rec)
 		}
 		if !reflect.DeepEqual(s.index, rebuilt.index) {
-			t.Fatalf("paso %d: el índice es %v, se esperaba %v", step, s.index, rebuilt.index)
+			t.Fatalf("tras %d, %+v, el índice es %v, se esperaba %v", i, cmd, s.index, rebuilt.index)
 		}
 	}
 }
@@ -873,5 +906,74 @@ func TestChangingAResultDoesNotChangeTheRememberedOne(t *testing.T) {
 			t.Fatalf("Apply = %+v, se esperaba f1 en la versión 2", got)
 		}
 		got.Done["f1"] = 99
+	}
+}
+
+func TestTheStateAsJSONHasAllItsParts(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, withRequestID("r1", createCmd("ana", "f1", "foto")))
+	mustApply(t, s, intentCmd("f2", "h2", t0))
+	_, err := s.Apply(withRequestID("r1", deleteCmd("bea", "f1")))
+	wantError(t, err, api.FileNotFound)
+
+	want := `{` +
+		`"files":{"f1":{"file_id":"f1","owner":"ana","name":"foto.jpg","tags":["foto"],"content_hash":"h1","version":1,"deleted":false}},` +
+		`"index":{"ana":{"foto":{"f1":true}}},` +
+		`"intents":{"f2":{"content_hash":"h2","expires_at":"2026-12-14T10:10:00Z"}},` +
+		`"results":{` +
+		`"ana":{"r1":{"result":{"file_id":"f1","version":1}}},` +
+		`"bea":{"r1":{"result":{},"error":"FileNotFound","message":"el archivo \"f1\" no existe"}}}` +
+		`}`
+	if got := stateAsJSON(t, s); got != want {
+		t.Errorf("JSON = %s\nse esperaba %s", got, want)
+	}
+}
+
+func TestTwoCopiesThatApplyTheSameCommandsEndUpEqual(t *testing.T) {
+	leader, follower := NewState(), NewState()
+
+	for i, cmd := range randomCommands(2, 2000) {
+		data, err := json.Marshal(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var received Command
+		if err := json.Unmarshal(data, &received); err != nil {
+			t.Fatal(err)
+		}
+
+		want, wantErr := leader.Apply(cmd)
+		got, gotErr := follower.Apply(received)
+		if !sameResult(got, want) || fmt.Sprint(gotErr) != fmt.Sprint(wantErr) {
+			t.Fatalf("comando %d, %+v: una copia dio %+v, %v y la otra %+v, %v", i, cmd, want, wantErr, got, gotErr)
+		}
+		if i%50 == 0 && stateAsJSON(t, leader) != stateAsJSON(t, follower) {
+			t.Fatalf("las copias son distintas tras el comando %d", i)
+		}
+	}
+
+	if a, b := stateAsJSON(t, leader), stateAsJSON(t, follower); a != b {
+		t.Errorf("las copias son distintas:\n%s\n%s", a, b)
+	}
+}
+
+func TestRepeatingEveryRequestChangesNothing(t *testing.T) {
+	commands := randomCommands(3, 2000)
+	s := NewState()
+	for _, cmd := range commands {
+		s.Apply(cmd)
+	}
+	before := stateAsJSON(t, s)
+
+	end := commands[len(commands)-1].Time
+	for _, cmd := range commands {
+		if cmd.RequestID != "" {
+			cmd.Time = end
+			s.Apply(cmd)
+		}
+	}
+
+	if after := stateAsJSON(t, s); after != before {
+		t.Errorf("repetir las peticiones cambió el estado:\n%s\n%s", before, after)
 	}
 }
