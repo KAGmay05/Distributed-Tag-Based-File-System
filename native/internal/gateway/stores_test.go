@@ -60,7 +60,11 @@ func TestAGatewayWithFiveStores(t *testing.T) {
 	}
 	metaServer := httptest.NewServer(meta.NewServer().Handler())
 	t.Cleanup(metaServer.Close)
-	gatewayServer := httptest.NewServer(New(meta.NewClient(metaServer.URL), replicas).Handler())
+	users, err := testUsers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatewayServer := httptest.NewServer(New(meta.NewClient(metaServer.URL), replicas, users).Handler())
 	t.Cleanup(gatewayServer.Close)
 	s := &system{url: gatewayServer.URL}
 

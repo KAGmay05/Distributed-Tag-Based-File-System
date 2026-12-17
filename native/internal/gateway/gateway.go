@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"tagfs/internal/api"
+	"tagfs/internal/auth"
 	"tagfs/internal/meta"
 	"tagfs/internal/model"
 	"tagfs/internal/store"
@@ -31,15 +32,17 @@ type contentStore interface {
 type Gateway struct {
 	meta    *meta.Client
 	content contentStore
+	users   *auth.Users
 
 	maxRequests int
 	timeout     time.Duration
 }
 
-func New(metaClient *meta.Client, content contentStore) *Gateway {
+func New(metaClient *meta.Client, content contentStore, users *auth.Users) *Gateway {
 	return &Gateway{
 		meta:        metaClient,
 		content:     content,
+		users:       users,
 		maxRequests: defaultMaxRequests,
 		timeout:     defaultTimeout,
 	}
