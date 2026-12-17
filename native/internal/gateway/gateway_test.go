@@ -13,11 +13,35 @@ import (
 	"testing"
 
 	"tagfs/internal/api"
+	"tagfs/internal/auth"
 	"tagfs/internal/httpjson"
 	"tagfs/internal/meta"
 	"tagfs/internal/model"
 	"tagfs/internal/store"
 )
+
+const (
+	testUser  = "test01"
+	otherUser = "test02"
+)
+
+// Los usuarios se cargan una sola vez, para comprobar cada contraseña una sola vez.
+var testUsers = sync.OnceValues(func() (*auth.Users, error) {
+	return auth.Load("../../../tests/native/users.json")
+})
+
+// loginAs añade a cada petición el usuario y su contraseña.
+type loginAs string
+
+func (name loginAs) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.SetBasicAuth(string(name), "test")
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func clientOf(user string) *http.Client {
+	return &http.Client{Transport: loginAs(user)}
+}
 
 // system es un gateway con un meta y un store de verdad, que se hablan por HTTP.
 type system struct {
@@ -51,7 +75,11 @@ func start(t *testing.T, options ...func(*Gateway)) *system {
 
 	s.meta = meta.NewClient(s.metaServer.URL)
 	s.store = store.NewClient(s.storeServer.URL)
-	g := New(s.meta, s.store)
+	users, err := testUsers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := New(s.meta, s.store, users)
 	for _, option := range options {
 		option(g)
 	}
@@ -84,15 +112,19 @@ func (s *system) wantCalls(t *testing.T, want ...string) {
 	}
 }
 
+func (s *system) callAs(user, path string, req, resp any) error {
+	return httpjson.Call(context.Background(), clientOf(user), s.url+path, "gateway caído", req, resp)
+}
+
 func (s *system) put(req api.PutRequest) (string, error) {
 	var resp api.PutResponse
-	err := httpjson.Call(context.Background(), http.DefaultClient, s.url+api.PathFilePut, "gateway caído", req, &resp)
+	err := s.callAs(testUser, api.PathFilePut, req, &resp)
 	return resp.FileID, err
 }
 
 func (s *system) get(req api.GetRequest) (api.GetResponse, error) {
 	var resp api.GetResponse
-	err := httpjson.Call(context.Background(), http.DefaultClient, s.url+api.PathFileGet, "gateway caído", req, &resp)
+	err := s.callAs(testUser, api.PathFileGet, req, &resp)
 	return resp, err
 }
 
@@ -121,7 +153,7 @@ func TestPutSavesTheBytesAndTheRecord(t *testing.T) {
 	id := s.mustPut(t, photo("r1"))
 	s.wantCalls(t, api.PathIntent, api.PathStorePut, api.PathCreate)
 
-	file, err := s.meta.Get(context.Background(), api.GetRequest{User: provisionalUser, FileID: id})
+	file, err := s.meta.Get(context.Background(), api.GetRequest{User: testUser, FileID: id})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +210,7 @@ func TestPutWithoutStoreDoesNotCreateTheRecord(t *testing.T) {
 
 func TestPutRejectsABodyThatIsNotJSON(t *testing.T) {
 	s := start(t)
-	resp, err := http.Post(s.url+api.PathFilePut, "application/json", strings.NewReader("esto no es json"))
+	resp, err := clientOf(testUser).Post(s.url+api.PathFilePut, "application/json", strings.NewReader("esto no es json"))
 	if err != nil {
 		t.Fatal(err)
 	}
