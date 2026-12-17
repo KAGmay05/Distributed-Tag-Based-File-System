@@ -3,8 +3,12 @@ package meta
 import "time"
 
 const (
-	OpIntent = "intent"
-	OpCreate = "create"
+	OpIntent     = "intent"
+	OpCreate     = "create"
+	OpAddTags    = "add-tags"
+	OpRemoveTags = "remove-tags"
+	OpRename     = "rename"
+	OpDelete     = "delete"
 )
 
 type Command struct {
