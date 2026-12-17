@@ -1,14 +1,20 @@
 package meta
 
-import "time"
+import (
+	"maps"
+	"time"
+)
 
 const (
-	OpIntent     = "intent"
-	OpCreate     = "create"
-	OpAddTags    = "add-tags"
-	OpRemoveTags = "remove-tags"
-	OpRename     = "rename"
-	OpDelete     = "delete"
+	OpIntent            = "intent"
+	OpCreate            = "create"
+	OpAddTags           = "add-tags"
+	OpRemoveTags        = "remove-tags"
+	OpRename            = "rename"
+	OpDelete            = "delete"
+	OpDeleteByQuery     = "delete-by-query"
+	OpAddTagsByQuery    = "add-tags-by-query"
+	OpRemoveTagsByQuery = "remove-tags-by-query"
 )
 
 type Command struct {
@@ -24,6 +30,12 @@ type Command struct {
 }
 
 type Result struct {
-	FileID  string `json:"file_id,omitempty"`
-	Version int    `json:"version,omitempty"`
+	FileID  string         `json:"file_id,omitempty"`
+	Version int            `json:"version,omitempty"`
+	Done    map[string]int `json:"done,omitzero"`
+}
+
+func (r Result) clone() Result {
+	r.Done = maps.Clone(r.Done)
+	return r
 }

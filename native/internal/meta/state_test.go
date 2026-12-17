@@ -35,6 +35,10 @@ func withRequestID(requestID string, cmd Command) Command {
 	return cmd
 }
 
+func sameResult(a, b Result) bool {
+	return reflect.DeepEqual(a, b)
+}
+
 func mustApply(t *testing.T, s *State, cmd Command) Result {
 	t.Helper()
 	result, err := s.Apply(cmd)
@@ -78,7 +82,7 @@ func TestACreatedFileCanBeReadByItsOwner(t *testing.T) {
 	s := NewState()
 
 	result := mustCreate(t, s, createCmd("ana", "f1", "Foto", "2024", "foto"))
-	if result != (Result{FileID: "f1", Version: 1}) {
+	if !sameResult(result, Result{FileID: "f1", Version: 1}) {
 		t.Errorf("Apply = %+v, se esperaba f1 en la versión 1", result)
 	}
 
@@ -123,7 +127,7 @@ func TestRepeatingTheSameCreateKeepsTheFileWithoutAnotherIntent(t *testing.T) {
 	first := mustCreate(t, s, createCmd("ana", "f1", "foto"))
 	again := mustApply(t, s, createCmd("ana", "f1", "foto"))
 
-	if again != first {
+	if !sameResult(again, first) {
 		t.Errorf("la repetición dio %+v, se esperaba %+v", again, first)
 	}
 }
@@ -292,7 +296,7 @@ func TestRetryingAPutThroughAnotherGatewayGivesTheFirstFile(t *testing.T) {
 	// El otro gateway genera otro file_id y manda su propio aviso.
 	got := mustCreate(t, s, withRequestID("r1", createCmd("ana", "f2", "foto")))
 
-	if got != (Result{FileID: "f1", Version: 1}) {
+	if !sameResult(got, Result{FileID: "f1", Version: 1}) {
 		t.Errorf("el reintento dio %+v, se esperaba f1 en la versión 1", got)
 	}
 	_, err := s.Get("ana", "f2")
@@ -307,7 +311,7 @@ func TestARepeatedRequestIDIsNotComparedWithTheFirstRequest(t *testing.T) {
 	other.Name = "otra.jpg"
 	got := mustApply(t, s, other)
 
-	if got != (Result{FileID: "f1", Version: 1}) {
+	if !sameResult(got, Result{FileID: "f1", Version: 1}) {
 		t.Errorf("Apply = %+v, se esperaba la respuesta del primero", got)
 	}
 	if name := mustGet(t, s, "ana", "f1").Name; name != "foto.jpg" {
@@ -374,6 +378,18 @@ func deleteCmd(user, fileID string) Command {
 	return Command{Op: OpDelete, User: user, Time: t0, FileID: fileID}
 }
 
+func deleteByQueryCmd(user, query string) Command {
+	return Command{Op: OpDeleteByQuery, User: user, Time: t0, Query: query}
+}
+
+func addTagsByQueryCmd(user, query string, tags ...string) Command {
+	return Command{Op: OpAddTagsByQuery, User: user, Time: t0, Query: query, Tags: tags}
+}
+
+func removeTagsByQueryCmd(user, query string, tags ...string) Command {
+	return Command{Op: OpRemoveTagsByQuery, User: user, Time: t0, Query: query, Tags: tags}
+}
+
 func fileIDs(files []api.File) []string {
 	ids := make([]string, 0, len(files))
 	for _, file := range files {
@@ -404,6 +420,13 @@ func wantList(t *testing.T, s *State, user string, want ...string) {
 	}
 }
 
+func wantDone(t *testing.T, s *State, cmd Command, want map[string]int) {
+	t.Helper()
+	if got := mustApply(t, s, cmd); !sameResult(got, Result{Done: want}) {
+		t.Fatalf("Apply(%+v) = %+v, se esperaba %v", cmd, got, want)
+	}
+}
+
 func wantFile(t *testing.T, s *State, user string, want api.File) {
 	t.Helper()
 	if got := mustGet(t, s, user, want.FileID); !reflect.DeepEqual(got, want) {
@@ -417,7 +440,7 @@ func TestAddTagsRaisesTheVersionAndMakesTheFileQueryable(t *testing.T) {
 
 	got := mustApply(t, s, addTagsCmd("ana", "f1", "Urgente", "2024", "foto"))
 
-	if got != (Result{FileID: "f1", Version: 2}) {
+	if !sameResult(got, Result{FileID: "f1", Version: 2}) {
 		t.Errorf("Apply = %+v, se esperaba f1 en la versión 2", got)
 	}
 	wantFile(t, s, "ana", api.File{FileID: "f1", Name: "foto.jpg", Tags: []string{"2024", "foto", "urgente"}, ContentHash: "h1", Version: 2})
@@ -432,7 +455,7 @@ func TestRemoveTagsRaisesTheVersionAndHidesTheFileFromThatTag(t *testing.T) {
 
 	got := mustApply(t, s, removeTagsCmd("ana", "f1", "URGENTE", "nunca-la-tuvo"))
 
-	if got != (Result{FileID: "f1", Version: 2}) {
+	if !sameResult(got, Result{FileID: "f1", Version: 2}) {
 		t.Errorf("Apply = %+v, se esperaba f1 en la versión 2", got)
 	}
 	wantQuery(t, s, "ana", "urgente")
@@ -450,7 +473,7 @@ func TestRenameRaisesTheVersionAndKeepsTheRest(t *testing.T) {
 
 	got := mustApply(t, s, renameCmd("ana", "f1", "playa.jpg"))
 
-	if got != (Result{FileID: "f1", Version: 2}) {
+	if !sameResult(got, Result{FileID: "f1", Version: 2}) {
 		t.Errorf("Apply = %+v, se esperaba f1 en la versión 2", got)
 	}
 	wantFile(t, s, "ana", api.File{FileID: "f1", Name: "playa.jpg", Tags: []string{"foto"}, ContentHash: "h1", Version: 2})
@@ -469,7 +492,7 @@ func TestAChangeWithoutEffectKeepsTheVersion(t *testing.T) {
 		mustCreate(t, s, createCmd("ana", "f1", "foto"))
 		before := mustGet(t, s, "ana", "f1")
 
-		if got := mustApply(t, s, cmd); got != (Result{FileID: "f1", Version: 1}) {
+		if got := mustApply(t, s, cmd); !sameResult(got, Result{FileID: "f1", Version: 1}) {
 			t.Errorf("Apply(%+v) = %+v, se esperaba la versión 1", cmd, got)
 		}
 		wantFile(t, s, "ana", before)
@@ -480,7 +503,7 @@ func TestADeletedFileIsHiddenEverywhere(t *testing.T) {
 	s := NewState()
 	mustCreate(t, s, createCmd("ana", "f1", "foto"))
 
-	if got := mustApply(t, s, deleteCmd("ana", "f1")); got != (Result{FileID: "f1", Version: 2}) {
+	if got := mustApply(t, s, deleteCmd("ana", "f1")); !sameResult(got, Result{FileID: "f1", Version: 2}) {
 		t.Errorf("Apply = %+v, se esperaba f1 en la versión 2", got)
 	}
 
@@ -496,7 +519,7 @@ func TestADeletedFileCanBeDeletedAgainButNotChanged(t *testing.T) {
 	mustCreate(t, s, createCmd("ana", "f1"))
 	first := mustApply(t, s, deleteCmd("ana", "f1"))
 
-	if again := mustApply(t, s, deleteCmd("ana", "f1")); again != first {
+	if again := mustApply(t, s, deleteCmd("ana", "f1")); !sameResult(again, first) {
 		t.Errorf("la repetición dio %+v, se esperaba %+v", again, first)
 	}
 	for _, cmd := range []Command{
@@ -656,7 +679,7 @@ func TestALateRetryOfAChangeDoesNotApplyItAgain(t *testing.T) {
 	mustApply(t, s, withRequestID("r2", removeTagsCmd("ana", "f1", "foto")))
 	again := mustApply(t, s, add)
 
-	if again != first {
+	if !sameResult(again, first) {
 		t.Errorf("el reintento dio %+v, se esperaba %+v", again, first)
 	}
 	wantQuery(t, s, "ana", "foto")
@@ -691,7 +714,8 @@ func TestTheIndexAlwaysMatchesTheFiles(t *testing.T) {
 		user := users[random.Intn(len(users))]
 		fileID := fmt.Sprintf("f%d", random.Intn(40))
 		some := tags[:random.Intn(len(tags)+1)]
-		switch random.Intn(5) {
+		query := fmt.Sprintf("%s AND NOT %s", tags[random.Intn(len(tags))], tags[random.Intn(len(tags))])
+		switch random.Intn(8) {
 		case 0:
 			s.Apply(intentCmd(fileID, "h1", t0))
 			s.Apply(createCmd(user, fileID, some...))
@@ -705,6 +729,14 @@ func TestTheIndexAlwaysMatchesTheFiles(t *testing.T) {
 			if random.Intn(4) == 0 {
 				s.Apply(deleteCmd(user, fileID))
 			}
+		case 5:
+			s.Apply(addTagsByQueryCmd(user, query, some...))
+		case 6:
+			s.Apply(removeTagsByQueryCmd(user, query, some...))
+		case 7:
+			if random.Intn(50) == 0 {
+				s.Apply(deleteByQueryCmd(user, query))
+			}
 		}
 
 		rebuilt := NewState()
@@ -714,5 +746,132 @@ func TestTheIndexAlwaysMatchesTheFiles(t *testing.T) {
 		if !reflect.DeepEqual(s.index, rebuilt.index) {
 			t.Fatalf("paso %d: el índice es %v, se esperaba %v", step, s.index, rebuilt.index)
 		}
+	}
+}
+
+func TestDeleteByQueryDeletesOnlyTheMatchingFiles(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, createCmd("ana", "f1", "foto", "2024"))
+	mustCreate(t, s, createCmd("ana", "f2", "foto", "2024", "borrador"))
+	mustCreate(t, s, createCmd("ana", "f3", "video", "2024"))
+
+	wantDone(t, s, deleteByQueryCmd("ana", "FOTO AND NOT borrador"), map[string]int{"f1": 2})
+
+	_, err := s.Get("ana", "f1")
+	wantError(t, err, api.FileNotFound)
+	wantList(t, s, "ana", "f2", "f3")
+	wantQuery(t, s, "ana", "2024", "f2", "f3")
+}
+
+func TestAddTagsByQueryAlsoReportsTheFilesThatAlreadyHadThem(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, createCmd("ana", "f1", "foto"))
+	mustCreate(t, s, createCmd("ana", "f2", "foto", "revisada"))
+	mustCreate(t, s, createCmd("ana", "f3", "video"))
+
+	wantDone(t, s, addTagsByQueryCmd("ana", "foto", "Revisada"), map[string]int{"f1": 2, "f2": 1})
+
+	wantQuery(t, s, "ana", "revisada", "f1", "f2")
+	if version := mustGet(t, s, "ana", "f3").Version; version != 1 {
+		t.Errorf("f3 está en la versión %d, se esperaba 1", version)
+	}
+}
+
+func TestRemoveTagsByQueryCanRemoveTheTagItSearchesFor(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, createCmd("ana", "f1", "doc", "borrador"))
+	mustCreate(t, s, createCmd("ana", "f2", "borrador"))
+	mustCreate(t, s, createCmd("ana", "f3", "doc"))
+
+	wantDone(t, s, removeTagsByQueryCmd("ana", "borrador", "BORRADOR"), map[string]int{"f1": 2, "f2": 2})
+
+	wantQuery(t, s, "ana", "borrador")
+	wantQuery(t, s, "ana", "doc", "f1", "f3")
+	wantDone(t, s, removeTagsByQueryCmd("ana", "borrador", "borrador"), map[string]int{})
+}
+
+func TestAChangeByQueryOnlyTouchesTheFilesOfItsUser(t *testing.T) {
+	for _, cmd := range []Command{
+		deleteByQueryCmd("bea", "foto"),
+		addTagsByQueryCmd("bea", "foto", "de-bea"),
+		removeTagsByQueryCmd("bea", "foto", "foto"),
+	} {
+		s := NewState()
+		mustCreate(t, s, createCmd("ana", "f1", "foto"))
+		mustCreate(t, s, createCmd("bea", "f2", "foto"))
+		before := mustGet(t, s, "ana", "f1")
+
+		wantDone(t, s, cmd, map[string]int{"f2": 2})
+
+		wantFile(t, s, "ana", before)
+		wantQuery(t, s, "ana", "foto", "f1")
+	}
+}
+
+func TestAChangeByQueryWithoutMatchesAnswersAnEmptyMap(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, createCmd("ana", "f1", "foto"))
+	before := mustGet(t, s, "ana", "f1")
+
+	for _, cmd := range []Command{
+		deleteByQueryCmd("ana", "desconocida"),
+		addTagsByQueryCmd("ana", "foto AND desconocida", "nueva"),
+		removeTagsByQueryCmd("ana", "foto AND NOT foto", "foto"),
+	} {
+		wantDone(t, s, cmd, map[string]int{})
+	}
+	wantFile(t, s, "ana", before)
+}
+
+func TestAChangeByQueryWithAnInvalidQueryOrTagChangesNothing(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, createCmd("ana", "f1", "foto"))
+	before := mustGet(t, s, "ana", "f1")
+
+	for _, query := range []string{"", "foto AND", "NOT foto", "foto OR NOT borrador"} {
+		for _, cmd := range []Command{
+			deleteByQueryCmd("ana", query),
+			addTagsByQueryCmd("ana", query, "nueva"),
+			removeTagsByQueryCmd("ana", query, "foto"),
+		} {
+			_, err := s.Apply(cmd)
+			wantError(t, err, api.InvalidQuery)
+		}
+	}
+	for _, query := range []string{"foto", "desconocida"} {
+		for _, cmd := range []Command{
+			addTagsByQueryCmd("ana", query, "nueva", "and"),
+			removeTagsByQueryCmd("ana", query, "foto", "dos palabras"),
+		} {
+			_, err := s.Apply(cmd)
+			wantError(t, err, api.InvalidTag)
+		}
+	}
+	wantFile(t, s, "ana", before)
+}
+
+func TestALateRetryOfAChangeByQueryDoesNotReachNewFiles(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, createCmd("ana", "f1", "foto"))
+	cmd := withRequestID("r1", deleteByQueryCmd("ana", "foto"))
+	wantDone(t, s, cmd, map[string]int{"f1": 2})
+
+	mustCreate(t, s, createCmd("ana", "f2", "foto"))
+
+	wantDone(t, s, cmd, map[string]int{"f1": 2})
+	wantList(t, s, "ana", "f2")
+}
+
+func TestChangingAResultDoesNotChangeTheRememberedOne(t *testing.T) {
+	s := NewState()
+	mustCreate(t, s, createCmd("ana", "f1", "foto"))
+	cmd := withRequestID("r1", addTagsByQueryCmd("ana", "foto", "nueva"))
+
+	for range 3 {
+		got := mustApply(t, s, cmd)
+		if !sameResult(got, Result{Done: map[string]int{"f1": 2}}) {
+			t.Fatalf("Apply = %+v, se esperaba f1 en la versión 2", got)
+		}
+		got.Done["f1"] = 99
 	}
 }
