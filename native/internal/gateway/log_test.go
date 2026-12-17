@@ -24,7 +24,9 @@ func logOf(t *testing.T, handler http.Handler, path string, req any) (line map[s
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body)))
+	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	r.SetBasicAuth(testUser, "test")
+	handler.ServeHTTP(httptest.NewRecorder(), r)
 
 	if err := json.Unmarshal(out.Bytes(), &line); err != nil {
 		t.Fatalf("se esperaba una sola línea JSON, hay %q", out.String())

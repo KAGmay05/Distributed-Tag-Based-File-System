@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -48,6 +49,97 @@ func TestClientCreatesAndGetsAFile(t *testing.T) {
 	if !slices.Equal(hashes, []string{"h1"}) {
 		t.Errorf("ContentInUse = %q, se esperaba [h1]", hashes)
 	}
+}
+
+func clientPut(t *testing.T, c *Client, user, fileID string, tags ...string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := c.Intent(ctx, api.IntentRequest{FileID: fileID, ContentHash: "h1"}); err != nil {
+		t.Fatalf("Intent: %v", err)
+	}
+	if _, err := c.Create(ctx, createRequest(user, fileID, tags...)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+}
+
+func TestClientChangesAFile(t *testing.T) {
+	c := startClient(t)
+	ctx := context.Background()
+	clientPut(t, c, "ana", "f1", "foto")
+
+	wantStep := func(name string, version int, err error, wantVersion int, want api.File) {
+		t.Helper()
+		if err != nil || version != wantVersion {
+			t.Fatalf("%s = %d, %v; se esperaba la versión %d", name, version, err, wantVersion)
+		}
+		got, err := c.Get(ctx, api.GetRequest{User: "ana", FileID: "f1"})
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("tras %s: %+v, %v; se esperaba %+v", name, got, err, want)
+		}
+	}
+
+	file := api.File{FileID: "f1", Name: "foto.jpg", Tags: []string{"foto", "mar"}, ContentHash: "h1", Version: 2}
+	version, err := c.AddTags(ctx, api.TagsRequest{User: "ana", FileID: "f1", Tags: []string{"mar"}})
+	wantStep("AddTags", version, err, 2, file)
+
+	file.Tags, file.Version = []string{"mar"}, 3
+	version, err = c.RemoveTags(ctx, api.TagsRequest{User: "ana", FileID: "f1", Tags: []string{"foto"}})
+	wantStep("RemoveTags", version, err, 3, file)
+
+	file.Name, file.Version = "playa.jpg", 4
+	version, err = c.Rename(ctx, api.RenameRequest{User: "ana", FileID: "f1", Name: "playa.jpg"})
+	wantStep("Rename", version, err, 4, file)
+
+	version, err = c.Delete(ctx, api.DeleteRequest{User: "ana", FileID: "f1"})
+	if err != nil || version != 5 {
+		t.Fatalf("Delete = %d, %v; se esperaba la versión 5", version, err)
+	}
+	_, err = c.Get(ctx, api.GetRequest{User: "ana", FileID: "f1"})
+	wantError(t, err, api.FileNotFound)
+}
+
+func TestClientFindsAndChangesFilesByQuery(t *testing.T) {
+	c := startClient(t)
+	ctx := context.Background()
+	clientPut(t, c, "ana", "f1", "foto")
+	clientPut(t, c, "ana", "f2", "foto", "mar")
+	clientPut(t, c, "ana", "f3")
+
+	wantFound := func(name string, files []api.File, err error, want ...string) {
+		t.Helper()
+		if err != nil || !slices.Equal(fileIDs(files), want) {
+			t.Fatalf("%s = %q, %v; se esperaba %q", name, fileIDs(files), err, want)
+		}
+	}
+	wantChanged := func(name string, done map[string]int, err error, want map[string]int) {
+		t.Helper()
+		if err != nil || !reflect.DeepEqual(done, want) {
+			t.Fatalf("%s = %v, %v; se esperaba %v", name, done, err, want)
+		}
+	}
+
+	files, err := c.Query(ctx, api.QueryRequest{User: "ana", Query: "foto"})
+	wantFound("Query", files, err, "f1", "f2")
+	files, err = c.List(ctx, api.ListRequest{User: "ana"})
+	wantFound("List", files, err, "f1", "f2", "f3")
+
+	done, err := c.AddTagsByQuery(ctx, api.TagsByQueryRequest{User: "ana", Query: "foto", Tags: []string{"mar"}})
+	wantChanged("AddTagsByQuery", done, err, map[string]int{"f1": 2, "f2": 1})
+	done, err = c.RemoveTagsByQuery(ctx, api.TagsByQueryRequest{User: "ana", Query: "mar", Tags: []string{"foto"}})
+	wantChanged("RemoveTagsByQuery", done, err, map[string]int{"f1": 3, "f2": 2})
+	done, err = c.DeleteByQuery(ctx, api.DeleteByQueryRequest{User: "ana", Query: "mar"})
+	wantChanged("DeleteByQuery", done, err, map[string]int{"f1": 4, "f2": 3})
+	done, err = c.DeleteByQuery(ctx, api.DeleteByQueryRequest{User: "ana", Query: "mar"})
+	wantChanged("DeleteByQuery sin archivos", done, err, map[string]int{})
+
+	files, err = c.List(ctx, api.ListRequest{User: "ana"})
+	wantFound("List", files, err, "f3")
+}
+
+func TestClientKeepsAnEmptyQueryInAList(t *testing.T) {
+	empty := ""
+	_, err := startClient(t).List(context.Background(), api.ListRequest{User: "ana", Query: &empty})
+	wantError(t, err, api.InvalidQuery)
 }
 
 func TestClientReturnsTheErrorOfMetaAsAContractError(t *testing.T) {

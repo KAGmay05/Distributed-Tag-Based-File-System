@@ -44,10 +44,64 @@ func (c *Client) Get(ctx context.Context, req api.GetRequest) (api.File, error) 
 	return resp, err
 }
 
+func (c *Client) AddTags(ctx context.Context, req api.TagsRequest) (int, error) {
+	return c.changeFile(ctx, api.PathAddTags, req)
+}
+
+func (c *Client) RemoveTags(ctx context.Context, req api.TagsRequest) (int, error) {
+	return c.changeFile(ctx, api.PathRemoveTags, req)
+}
+
+func (c *Client) Rename(ctx context.Context, req api.RenameRequest) (int, error) {
+	return c.changeFile(ctx, api.PathRename, req)
+}
+
+func (c *Client) Delete(ctx context.Context, req api.DeleteRequest) (int, error) {
+	return c.changeFile(ctx, api.PathDelete, req)
+}
+
+func (c *Client) Query(ctx context.Context, req api.QueryRequest) ([]api.File, error) {
+	return c.findFiles(ctx, api.PathQuery, req)
+}
+
+func (c *Client) List(ctx context.Context, req api.ListRequest) ([]api.File, error) {
+	return c.findFiles(ctx, api.PathList, req)
+}
+
+func (c *Client) DeleteByQuery(ctx context.Context, req api.DeleteByQueryRequest) (map[string]int, error) {
+	return c.changeByQuery(ctx, api.PathDeleteByQuery, req)
+}
+
+func (c *Client) AddTagsByQuery(ctx context.Context, req api.TagsByQueryRequest) (map[string]int, error) {
+	return c.changeByQuery(ctx, api.PathAddTagsByQuery, req)
+}
+
+func (c *Client) RemoveTagsByQuery(ctx context.Context, req api.TagsByQueryRequest) (map[string]int, error) {
+	return c.changeByQuery(ctx, api.PathRemoveTagsByQuery, req)
+}
+
 func (c *Client) ContentInUse(ctx context.Context) ([]string, error) {
 	var resp api.ContentInUseResponse
 	err := c.call(ctx, api.PathContentInUse, struct{}{}, &resp)
 	return resp.Hashes, err
+}
+
+func (c *Client) changeFile(ctx context.Context, path string, req any) (int, error) {
+	var resp api.VersionResponse
+	err := c.call(ctx, path, req, &resp)
+	return resp.Version, err
+}
+
+func (c *Client) changeByQuery(ctx context.Context, path string, req any) (map[string]int, error) {
+	var resp api.BulkResponse
+	err := c.call(ctx, path, req, &resp)
+	return resp.Done, err
+}
+
+func (c *Client) findFiles(ctx context.Context, path string, req any) ([]api.File, error) {
+	var resp api.FilesResponse
+	err := c.call(ctx, path, req, &resp)
+	return resp.Files, err
 }
 
 func (c *Client) call(ctx context.Context, path string, req, resp any) error {
