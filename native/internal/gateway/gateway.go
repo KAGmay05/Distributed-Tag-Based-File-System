@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"tagfs/internal/api"
+	"tagfs/internal/auth"
 	"tagfs/internal/meta"
 	"tagfs/internal/model"
 	"tagfs/internal/store"
@@ -20,7 +21,8 @@ const (
 	defaultTimeout = 30 * time.Second
 )
 
-// contentStore es donde el gateway guarda los bytes.
+// contentStore guarda bytes por su hash. Lo cumplen Replicas, que es lo que usa
+// el gateway, y store.Client, que es el store de un solo nodo.
 type contentStore interface {
 	Put(ctx context.Context, hash string, data []byte) error
 	Get(ctx context.Context, hash string) ([]byte, error)
@@ -30,15 +32,17 @@ type contentStore interface {
 type Gateway struct {
 	meta    *meta.Client
 	content contentStore
+	users   *auth.Users
 
 	maxRequests int
 	timeout     time.Duration
 }
 
-func New(metaClient *meta.Client, content contentStore) *Gateway {
+func New(metaClient *meta.Client, content contentStore, users *auth.Users) *Gateway {
 	return &Gateway{
 		meta:        metaClient,
 		content:     content,
+		users:       users,
 		maxRequests: defaultMaxRequests,
 		timeout:     defaultTimeout,
 	}

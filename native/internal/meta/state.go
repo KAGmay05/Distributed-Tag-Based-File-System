@@ -1,8 +1,10 @@
 package meta
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"tagfs/internal/api"
@@ -54,13 +56,14 @@ type outcome struct {
 
 func (o outcome) replay() (Result, error) {
 	if o.Error == "" {
-		return o.Result, nil
+		return o.Result.clone(), nil
 	}
 	return o.Result, &model.Error{Name: o.Error, Message: o.Message}
 }
 
 type State struct {
 	files   map[string]*record
+	index   map[string]map[string]map[string]bool
 	intents map[string]intent
 	results map[string]map[string]outcome
 }
@@ -68,9 +71,26 @@ type State struct {
 func NewState() *State {
 	return &State{
 		files:   make(map[string]*record),
+		index:   make(map[string]map[string]map[string]bool),
 		intents: make(map[string]intent),
 		results: make(map[string]map[string]outcome),
 	}
+}
+
+type stateJSON struct {
+	Files   map[string]*record                    `json:"files"`
+	Index   map[string]map[string]map[string]bool `json:"index"`
+	Intents map[string]intent                     `json:"intents"`
+	Results map[string]map[string]outcome         `json:"results"`
+}
+
+func (s *State) MarshalJSON() ([]byte, error) {
+	return json.Marshal(stateJSON{
+		Files:   s.files,
+		Index:   s.index,
+		Intents: s.intents,
+		Results: s.results,
+	})
 }
 
 func (s *State) Apply(cmd Command) (Result, error) {
@@ -96,12 +116,26 @@ func (s *State) run(cmd Command) (Result, error) {
 	switch cmd.Op {
 	case OpCreate:
 		return s.create(cmd)
+	case OpAddTags:
+		return s.addTags(cmd)
+	case OpRemoveTags:
+		return s.removeTags(cmd)
+	case OpRename:
+		return s.rename(cmd)
+	case OpDelete:
+		return s.deleteFile(cmd)
+	case OpDeleteByQuery:
+		return s.deleteByQuery(cmd)
+	case OpAddTagsByQuery:
+		return s.addTagsByQuery(cmd)
+	case OpRemoveTagsByQuery:
+		return s.removeTagsByQuery(cmd)
 	}
 	return Result{}, model.Errorf(api.InvalidRequest, "operación desconocida: %q", cmd.Op)
 }
 
 func (s *State) remember(user, requestID string, result Result, err error) {
-	saved := outcome{Result: result}
+	saved := outcome{Result: result.clone()}
 	if err != nil {
 		var contractErr *model.Error
 		if !errors.As(err, &contractErr) {
@@ -124,6 +158,33 @@ func (s *State) Get(user, fileID string) (api.File, error) {
 		return api.File{}, err
 	}
 	return rec.file(), nil
+}
+
+func (s *State) Query(user, query string) ([]api.File, error) {
+	if err := checkUser(user); err != nil {
+		return nil, err
+	}
+	found, err := s.matching(user, query)
+	if err != nil {
+		return nil, err
+	}
+	return sortedFiles(found), nil
+}
+
+func (s *State) List(user string, query *string) ([]api.File, error) {
+	if query != nil {
+		return s.Query(user, *query)
+	}
+	if err := checkUser(user); err != nil {
+		return nil, err
+	}
+	var found []*record
+	for _, rec := range s.files {
+		if rec.Owner == user && !rec.Deleted {
+			found = append(found, rec)
+		}
+	}
+	return sortedFiles(found), nil
 }
 
 func (s *State) ContentInUse() []string {
@@ -187,15 +248,192 @@ func (s *State) create(cmd Command) (Result, error) {
 	}
 	delete(s.intents, cmd.FileID)
 	s.files[cmd.FileID] = created
+	s.addToIndex(created)
 	return Result{FileID: created.FileID, Version: created.Version}, nil
 }
 
-func (s *State) live(user, fileID string) (*record, error) {
+func (s *State) addTags(cmd Command) (Result, error) {
+	rec, err := s.live(cmd.User, cmd.FileID)
+	if err != nil {
+		return Result{}, err
+	}
+	added, err := model.NormalizeTags(cmd.Tags)
+	if err != nil {
+		return Result{}, err
+	}
+	s.addTagsTo(rec, added)
+	return Result{FileID: rec.FileID, Version: rec.Version}, nil
+}
+
+func (s *State) removeTags(cmd Command) (Result, error) {
+	rec, err := s.live(cmd.User, cmd.FileID)
+	if err != nil {
+		return Result{}, err
+	}
+	removed, err := model.NormalizeTags(cmd.Tags)
+	if err != nil {
+		return Result{}, err
+	}
+	s.removeTagsFrom(rec, removed)
+	return Result{FileID: rec.FileID, Version: rec.Version}, nil
+}
+
+func (s *State) rename(cmd Command) (Result, error) {
+	rec, err := s.live(cmd.User, cmd.FileID)
+	if err != nil {
+		return Result{}, err
+	}
+	if rec.Name != cmd.Name {
+		rec.Name = cmd.Name
+		rec.Version++
+	}
+	return Result{FileID: rec.FileID, Version: rec.Version}, nil
+}
+
+func (s *State) deleteFile(cmd Command) (Result, error) {
+	rec, err := s.owned(cmd.User, cmd.FileID)
+	if err != nil {
+		return Result{}, err
+	}
+	s.markDeleted(rec)
+	return Result{FileID: rec.FileID, Version: rec.Version}, nil
+}
+
+func (s *State) deleteByQuery(cmd Command) (Result, error) {
+	return s.changeMatching(cmd, s.markDeleted)
+}
+
+func (s *State) addTagsByQuery(cmd Command) (Result, error) {
+	added, err := model.NormalizeTags(cmd.Tags)
+	if err != nil {
+		return Result{}, err
+	}
+	return s.changeMatching(cmd, func(rec *record) { s.addTagsTo(rec, added) })
+}
+
+func (s *State) removeTagsByQuery(cmd Command) (Result, error) {
+	removed, err := model.NormalizeTags(cmd.Tags)
+	if err != nil {
+		return Result{}, err
+	}
+	return s.changeMatching(cmd, func(rec *record) { s.removeTagsFrom(rec, removed) })
+}
+
+func (s *State) changeMatching(cmd Command, change func(rec *record)) (Result, error) {
+	found, err := s.matching(cmd.User, cmd.Query)
+	if err != nil {
+		return Result{}, err
+	}
+	done := make(map[string]int, len(found))
+	for _, rec := range found {
+		change(rec)
+		done[rec.FileID] = rec.Version
+	}
+	return Result{Done: done}, nil
+}
+
+func (s *State) addTagsTo(rec *record, added []string) {
+	tags := slices.Concat(rec.Tags, added)
+	slices.Sort(tags)
+	s.setTags(rec, slices.Compact(tags))
+}
+
+func (s *State) removeTagsFrom(rec *record, removed []string) {
+	s.setTags(rec, slices.DeleteFunc(slices.Clone(rec.Tags), func(tag string) bool {
+		return slices.Contains(removed, tag)
+	}))
+}
+
+func (s *State) markDeleted(rec *record) {
+	if rec.Deleted {
+		return
+	}
+	s.removeFromIndex(rec)
+	rec.Tags = []string{}
+	rec.Deleted = true
+	rec.Version++
+}
+
+func (s *State) setTags(rec *record, tags []string) {
+	if slices.Equal(rec.Tags, tags) {
+		return
+	}
+	s.removeFromIndex(rec)
+	rec.Tags = tags
+	rec.Version++
+	s.addToIndex(rec)
+}
+
+func (s *State) addToIndex(rec *record) {
+	for _, tag := range rec.Tags {
+		if s.index[rec.Owner] == nil {
+			s.index[rec.Owner] = make(map[string]map[string]bool)
+		}
+		if s.index[rec.Owner][tag] == nil {
+			s.index[rec.Owner][tag] = make(map[string]bool)
+		}
+		s.index[rec.Owner][tag][rec.FileID] = true
+	}
+}
+
+func (s *State) removeFromIndex(rec *record) {
+	byTag := s.index[rec.Owner]
+	for _, tag := range rec.Tags {
+		delete(byTag[tag], rec.FileID)
+		if len(byTag[tag]) == 0 {
+			delete(byTag, tag)
+		}
+	}
+	if len(byTag) == 0 {
+		delete(s.index, rec.Owner)
+	}
+}
+
+func (s *State) matching(user, query string) ([]*record, error) {
+	expr, err := model.ParseQuery(query)
+	if err != nil {
+		return nil, err
+	}
+	lookup := func(tag string) map[string]bool { return s.index[user][tag] }
+	var found []*record
+	for fileID := range model.Candidates(expr, lookup) {
+		if rec := s.files[fileID]; model.Matches(expr, rec.Tags) {
+			found = append(found, rec)
+		}
+	}
+	return found, nil
+}
+
+func (s *State) owned(user, fileID string) (*record, error) {
 	rec, ok := s.files[fileID]
-	if !ok || rec.Owner != user || rec.Deleted {
-		return nil, model.Errorf(api.FileNotFound, "el archivo %q no existe", fileID)
+	if !ok || rec.Owner != user {
+		return nil, fileNotFound(fileID)
 	}
 	return rec, nil
+}
+
+func (s *State) live(user, fileID string) (*record, error) {
+	rec, err := s.owned(user, fileID)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Deleted {
+		return nil, fileNotFound(fileID)
+	}
+	return rec, nil
+}
+
+func fileNotFound(fileID string) error {
+	return model.Errorf(api.FileNotFound, "el archivo %q no existe", fileID)
+}
+
+func sortedFiles(records []*record) []api.File {
+	files := make([]api.File, 0, len(records))
+	for _, rec := range records {
+		files = append(files, rec.file())
+	}
+	slices.SortFunc(files, func(a, b api.File) int { return strings.Compare(a.FileID, b.FileID) })
+	return files
 }
 
 func checkUser(user string) error {
