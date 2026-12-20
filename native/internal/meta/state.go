@@ -253,11 +253,11 @@ func (s *State) create(cmd Command) (Result, error) {
 }
 
 func (s *State) addTags(cmd Command) (Result, error) {
-	rec, err := s.live(cmd.User, cmd.FileID)
+	added, err := model.NormalizeTags(cmd.Tags)
 	if err != nil {
 		return Result{}, err
 	}
-	added, err := model.NormalizeTags(cmd.Tags)
+	rec, err := s.live(cmd.User, cmd.FileID)
 	if err != nil {
 		return Result{}, err
 	}
@@ -266,11 +266,11 @@ func (s *State) addTags(cmd Command) (Result, error) {
 }
 
 func (s *State) removeTags(cmd Command) (Result, error) {
-	rec, err := s.live(cmd.User, cmd.FileID)
+	removed, err := model.NormalizeTags(cmd.Tags)
 	if err != nil {
 		return Result{}, err
 	}
-	removed, err := model.NormalizeTags(cmd.Tags)
+	rec, err := s.live(cmd.User, cmd.FileID)
 	if err != nil {
 		return Result{}, err
 	}

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -66,6 +67,20 @@ func TestTagsThatCouldNotBeQueriedAreRejected(t *testing.T) {
 		if name := NameOf(err); name != api.InvalidTag {
 			t.Errorf("NormalizeTag(%q) = %q, %v; se esperaba %s", tag, got, err, api.InvalidTag)
 		}
+	}
+}
+
+func TestARequestCannotCarryTooManyTags(t *testing.T) {
+	tags := make([]string, maxTags+1)
+	for i := range tags {
+		tags[i] = fmt.Sprintf("t%d", i)
+	}
+
+	if got, err := NormalizeTags(tags[:maxTags]); err != nil || len(got) != maxTags {
+		t.Errorf("%d etiquetas dieron %d, %v", maxTags, len(got), err)
+	}
+	if _, err := NormalizeTags(tags); NameOf(err) != api.InvalidTag {
+		t.Errorf("%d etiquetas: error %v, se esperaba %s", len(tags), err, api.InvalidTag)
 	}
 }
 

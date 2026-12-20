@@ -80,6 +80,15 @@ func TestALongQueryIsNotDeep(t *testing.T) {
 	}
 }
 
+func TestParseRejectsAQueryThatWouldBlockMeta(t *testing.T) {
+	// n etiquetas unidas por OR son 2n-1 símbolos.
+	longest := strings.Repeat("a OR ", maxQueryTokens/2-1) + "a"
+	if _, err := ParseQuery(longest); err != nil {
+		t.Errorf("una consulta de %d símbolos no se aceptó: %v", maxQueryTokens-1, err)
+	}
+	expectInvalidQuery(t, longest+" OR a")
+}
+
 func TestEveryValidTagCanBeQueried(t *testing.T) {
 	for _, tag := range []string{"foto", "año-2024", "c++", "notas", "android", "or_2", "FOTO"} {
 		normalized, err := NormalizeTag(tag)

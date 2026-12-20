@@ -590,6 +590,14 @@ func TestAChangeWithAnInvalidTagChangesNothing(t *testing.T) {
 	wantQuery(t, s, "ana", "valida")
 }
 
+func TestAnInvalidTagIsReportedEvenIfTheFileDoesNotExist(t *testing.T) {
+	s := NewState()
+	for _, cmd := range []Command{addTagsCmd("ana", "nada", "a b"), removeTagsCmd("ana", "nada", "a b")} {
+		_, err := s.Apply(cmd)
+		wantError(t, err, api.InvalidTag)
+	}
+}
+
 func TestQueryCombinesTags(t *testing.T) {
 	s := NewState()
 	mustCreate(t, s, createCmd("ana", "f3", "video", "2023"))
