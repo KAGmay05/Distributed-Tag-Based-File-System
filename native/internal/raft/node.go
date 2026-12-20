@@ -76,6 +76,7 @@ type Node struct {
 	term     uint64
 	votedFor string
 	leader   string
+	votes    map[string]bool
 	elapsed  int
 	timeout  int
 }
@@ -96,6 +97,13 @@ func (n *Node) Status() Status {
 
 func (n *Node) Tick() []Message {
 	n.elapsed++
+	if n.role == Leader {
+		if n.elapsed < n.config.HeartbeatTicks {
+			return nil
+		}
+		n.elapsed = 0
+		return n.broadcast(AppendRequest)
+	}
 	if n.elapsed < n.timeout {
 		return nil
 	}
@@ -112,10 +120,15 @@ func (n *Node) Step(m Message) []Message {
 	switch m.Type {
 	case VoteRequest:
 		return []Message{n.answerVote(m)}
-	case AppendRequest:
-		if m.Term < n.term {
-			return []Message{n.reply(m, AppendResponse, false)}
+	case VoteResponse:
+		if n.role == Candidate && m.Term == n.term && m.Granted {
+			return n.countVote(m.From)
 		}
+	case AppendRequest:
+		if m.Term == n.term {
+			n.follow(m.From)
+		}
+		return []Message{n.reply(m, AppendResponse, false)}
 	}
 	return nil
 }
@@ -133,8 +146,23 @@ func (n *Node) answerVote(m Message) Message {
 	granted := m.Term == n.term && (n.votedFor == "" || n.votedFor == m.From)
 	if granted {
 		n.votedFor = m.From
+		n.resetTimer()
 	}
 	return n.reply(m, VoteResponse, granted)
+}
+
+func (n *Node) countVote(from string) []Message {
+	n.votes[from] = true
+	if len(n.votes) < n.majority() {
+		return nil
+	}
+	return n.becomeLeader()
+}
+
+func (n *Node) follow(leader string) {
+	n.role = Follower
+	n.leader = leader
+	n.resetTimer()
 }
 
 func (n *Node) becomeFollower(term uint64) {
@@ -149,8 +177,23 @@ func (n *Node) campaign() []Message {
 	n.term++
 	n.votedFor = n.config.ID
 	n.leader = ""
+	n.votes = map[string]bool{n.config.ID: true}
 	n.resetTimer()
+	if len(n.votes) >= n.majority() {
+		return n.becomeLeader()
+	}
 	return n.broadcast(VoteRequest)
+}
+
+func (n *Node) becomeLeader() []Message {
+	n.role = Leader
+	n.leader = n.config.ID
+	n.elapsed = 0
+	return n.broadcast(AppendRequest)
+}
+
+func (n *Node) majority() int {
+	return (len(n.config.Peers)+1)/2 + 1
 }
 
 func (n *Node) resetTimer() {

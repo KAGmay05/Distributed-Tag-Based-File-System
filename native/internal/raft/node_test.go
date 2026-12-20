@@ -128,23 +128,20 @@ func TestACandidateWithoutAWinnerTriesAgainWithAHigherTerm(t *testing.T) {
 	}
 }
 
-func TestANodeWithoutPeersAlsoBecomesACandidate(t *testing.T) {
+func TestANodeWithoutPeersWinsWithItsOwnVoteAndKeepsLeading(t *testing.T) {
 	config := configFor("solo", 1)
 	config.Peers = nil
 	n, err := NewNode(config)
 	if err != nil {
 		t.Fatalf("NewNode: %v", err)
 	}
-	for tick := 1; n.Status().Term == 0; tick++ {
-		if tick >= 2*electionTicks {
-			t.Fatalf("no se presentó en %d ticks", tick)
-		}
+	for range 10 * electionTicks {
 		if messages := n.Tick(); len(messages) > 0 {
 			t.Fatalf("sin compañeros envió %+v", messages)
 		}
 	}
-	if got := n.Status(); got.Role != Candidate || got.Term != 1 {
-		t.Fatalf("Status() = %+v, quería candidato en el mandato 1", got)
+	if got, want := n.Status(), (Status{ID: "solo", Role: Leader, Term: 1, Leader: "solo"}); got != want {
+		t.Fatalf("Status() = %+v, quería %+v", got, want)
 	}
 }
 
