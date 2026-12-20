@@ -102,6 +102,48 @@ func (n *Node) Tick() []Message {
 	return n.campaign()
 }
 
+func (n *Node) Step(m Message) []Message {
+	if !n.accepts(m) {
+		return nil
+	}
+	if m.Term > n.term {
+		n.becomeFollower(m.Term)
+	}
+	switch m.Type {
+	case VoteRequest:
+		return []Message{n.answerVote(m)}
+	case AppendRequest:
+		if m.Term < n.term {
+			return []Message{n.reply(m, AppendResponse, false)}
+		}
+	}
+	return nil
+}
+
+func (n *Node) accepts(m Message) bool {
+	switch m.Type {
+	case VoteRequest, VoteResponse, AppendRequest, AppendResponse:
+	default:
+		return false
+	}
+	return m.Term > 0 && m.To == n.config.ID && slices.Contains(n.config.Peers, m.From)
+}
+
+func (n *Node) answerVote(m Message) Message {
+	granted := m.Term == n.term && (n.votedFor == "" || n.votedFor == m.From)
+	if granted {
+		n.votedFor = m.From
+	}
+	return n.reply(m, VoteResponse, granted)
+}
+
+func (n *Node) becomeFollower(term uint64) {
+	n.role = Follower
+	n.term = term
+	n.votedFor = ""
+	n.leader = ""
+}
+
 func (n *Node) campaign() []Message {
 	n.role = Candidate
 	n.term++
@@ -122,4 +164,8 @@ func (n *Node) broadcast(kind MessageType) []Message {
 		messages = append(messages, Message{Type: kind, From: n.config.ID, To: peer, Term: n.term})
 	}
 	return messages
+}
+
+func (n *Node) reply(m Message, kind MessageType, granted bool) Message {
+	return Message{Type: kind, From: n.config.ID, To: m.From, Term: n.term, Granted: granted}
 }
