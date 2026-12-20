@@ -30,6 +30,9 @@ type network struct {
 	broken   map[[2]string]bool
 	leaders  map[uint64]string
 
+	tolerant   bool
+	violations int
+
 	delivered, lost, duplicated, delayed, cut int
 }
 
@@ -113,11 +116,32 @@ func (net *network) check() {
 		if s.Role != Leader {
 			continue
 		}
-		if other, ok := net.leaders[s.Term]; ok && other != id {
+		other, ok := net.leaders[s.Term]
+		if !ok {
+			net.leaders[s.Term] = id
+			continue
+		}
+		if other == id {
+			continue
+		}
+		if !net.tolerant {
 			net.t.Fatalf("semilla %d, tick %d: dos líderes en el mandato %d: %s y %s", net.seed, net.now, s.Term, other, id)
 		}
-		net.leaders[s.Term] = id
+		net.violations++
 	}
+}
+
+func (net *network) restart(id string, keepTerm, keepVote bool) {
+	net.t.Helper()
+	old := net.nodes[id]
+	n := newNode(net.t, id, net.random.Uint64())
+	if keepTerm {
+		n.term = old.term
+	}
+	if keepVote {
+		n.votedFor = old.votedFor
+	}
+	net.nodes[id] = n
 }
 
 func (net *network) leader() (string, uint64) {
