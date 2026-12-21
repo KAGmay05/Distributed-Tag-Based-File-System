@@ -26,7 +26,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST "+api.PathAuthCheck, handleAuthCheck)
 	g.registerMetadata(mux)
 	// El límite va antes que la contraseña, porque comprobarla gasta CPU.
-	return logRequests(limitRequests(g.maxRequests, g.users.Require(mux)))
+	return readRestOfBody(logRequests(limitRequests(g.maxRequests, g.users.Require(mux))))
 }
 
 func (g *Gateway) handlePut(w http.ResponseWriter, r *http.Request) {
