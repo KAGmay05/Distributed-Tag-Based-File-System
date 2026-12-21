@@ -1,4 +1,4 @@
-"""Enciende y apaga un nodo nativo completo: store, meta y gateway."""
+"""Enciende y apaga el sistema nativo: varios stores, meta y un gateway."""
 
 from __future__ import annotations
 
@@ -9,8 +9,15 @@ import subprocess
 import time
 from pathlib import Path
 
+from native_client import NativeClient
+
 NATIVE_DIR = Path(__file__).parents[2] / "native"
 START_TIMEOUT = 15.0
+
+# Usuarios de prueba de users.json: test01 a test40, todos con la contraseña "test".
+USERS_FILE = Path(__file__).parent / "users.json"
+TEST_USERS = [f"test{i:02d}" for i in range(1, 41)]
+TEST_PASSWORD = "test"
 
 
 def build_programs(target: Path) -> Path:
@@ -31,23 +38,30 @@ def build_programs(target: Path) -> Path:
 
 
 class NativeSystem:
-    """Un nodo con los tres procesos. Guarda datos y registros en directory.
+    """Un sistema con stores stores, meta y un gateway. Guarda datos y registros
+    en directory. Cada store se llama como su nodo: nodo1, nodo2…
 
     Se usa con `with`, que lo enciende y lo apaga siempre, también si algo falla.
     """
 
-    def __init__(self, programs: Path, directory: Path) -> None:
+    def __init__(self, programs: Path, directory: Path, *, stores: int = 3) -> None:
         self._programs = programs
         self._directory = directory
         self._processes: dict[str, subprocess.Popen] = {}
-        store, meta, gateway = _free_addresses(3)
-        self.url = f"http://{gateway}"
-        self._addresses = {"store": store, "meta": meta, "gateway": gateway}
-        self._options = {
-            "store": ["-data", str(directory / "data")],
-            "meta": [],
-            "gateway": ["-meta", f"http://{meta}", "-store", f"http://{store}"],
-        }
+        self.stores = [f"nodo{i}" for i in range(1, stores + 1)]
+        # Los stores van primero: el gateway necesita que ya estén encendidos.
+        names = [*self.stores, "meta", "gateway"]
+        self._addresses = dict(zip(names, _free_addresses(len(names))))
+        self.url = f"http://{self._addresses['gateway']}"
+        store_list = ",".join(f"{node}=http://{self._addresses[node]}" for node in self.stores)
+        self._options = {node: ["-data", str(self.data_dir(node))] for node in self.stores}
+        self._options["meta"] = []
+        self._options["gateway"] = [
+            "-meta", f"http://{self._addresses['meta']}",
+            "-stores", store_list,
+            "-copies", str(min(3, stores)),
+            "-users", str(USERS_FILE),
+        ]
 
     def __enter__(self) -> NativeSystem:
         try:
@@ -61,12 +75,20 @@ class NativeSystem:
     def __exit__(self, *error: object) -> None:
         self.stop_all()
 
+    def client(self, user: str, password: str = TEST_PASSWORD) -> NativeClient:
+        return NativeClient(self.url, user, password)
+
+    def data_dir(self, node: str) -> Path:
+        """Carpeta donde guarda los contenidos el store de ese nodo."""
+        return self._directory / "data" / node
+
     def start(self, name: str) -> None:
         """Enciende un proceso y espera a que atienda peticiones."""
         if name in self._processes:
             raise RuntimeError(f"{name} ya está encendido")
-        command = [str(self._programs / name), "-addr", self._addresses[name], *self._options[name]]
-        with open(self._log_path(name), "ab") as log:
+        program = "store" if name in self.stores else name
+        command = [str(self._programs / program), "-addr", self._addresses[name], *self._options[name]]
+        with open(self._log_path(name), "ab") as log:  # al reiniciar, sigue el mismo registro
             process = subprocess.Popen(command, stdout=log, stderr=log)
         self._processes[name] = process
 

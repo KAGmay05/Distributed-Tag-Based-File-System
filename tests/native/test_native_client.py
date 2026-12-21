@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from native_client import ERRORS, InvalidTag, NativeClient, ServiceUnavailable, UnknownOperation
+from native_client import ERRORS, InvalidTag, NativeClient, ServiceUnavailable, Unauthorized, UnknownOperation
 
 ROOT = Path(__file__).parents[2]
 
@@ -20,6 +20,7 @@ class FakeGateway:
 
     def __init__(self):
         self.requests = []
+        self.headers = []
         self.status, self.body, self.delay = 200, b"{}", 0.0
         fake = self
 
@@ -27,6 +28,7 @@ class FakeGateway:
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers["Content-Length"]))
                 fake.requests.append((self.path, json.loads(raw)))
+                fake.headers.append(dict(self.headers))
                 time.sleep(fake.delay)
                 try:
                     self.send_response(fake.status)
@@ -62,7 +64,7 @@ def fake():
 def test_put_sends_the_file_and_returns_its_id(fake):
     fake.answer(200, {"file_id": "f1"})
 
-    assert NativeClient(fake.url).put("foto.jpg", b"hola", {"Playa"}, request_id="r1") == "f1"
+    assert NativeClient(fake.url, "ana", "secreta").put("foto.jpg", b"hola", {"Playa"}, request_id="r1") == "f1"
     assert fake.requests == [
         ("/files/put", {"request_id": "r1", "name": "foto.jpg", "tags": ["Playa"], "content": "aG9sYQ=="})
     ]
@@ -70,7 +72,7 @@ def test_put_sends_the_file_and_returns_its_id(fake):
 
 def test_each_put_has_its_own_request_id(fake):
     fake.answer(200, {"file_id": "f1"})
-    client = NativeClient(fake.url)
+    client = NativeClient(fake.url, "ana", "secreta")
     client.put("a", b"")
     client.put("a", b"")
 
@@ -81,7 +83,7 @@ def test_each_put_has_its_own_request_id(fake):
 def test_get_returns_the_file_with_python_types(fake):
     fake.answer(200, {"name": "foto.jpg", "content": "aG9sYQ==", "tags": ["playa"], "version": 1})
 
-    assert NativeClient(fake.url).get("f1") == ("foto.jpg", b"hola", {"playa"}, 1)
+    assert NativeClient(fake.url, "ana", "secreta").get("f1") == ("foto.jpg", b"hola", {"playa"}, 1)
     assert fake.requests == [("/files/get", {"file_id": "f1"})]
 
 
@@ -108,7 +110,7 @@ READS = [
 @pytest.mark.parametrize("call, path, body, answer, result", CHANGES, ids=[c[1] for c in CHANGES])
 def test_each_change(fake, call, path, body, answer, result):
     fake.answer(200, answer)
-    client = NativeClient(fake.url)
+    client = NativeClient(fake.url, "ana", "secreta")
 
     assert call(client, request_id="r1") == result
     assert fake.requests == [(path, {"request_id": "r1", **body})]
@@ -123,15 +125,38 @@ def test_each_change(fake, call, path, body, answer, result):
 def test_each_read(fake, call, path, body, answer, result):
     fake.answer(200, answer)
 
-    assert call(NativeClient(fake.url)) == result
+    assert call(NativeClient(fake.url, "ana", "secreta")) == result
     assert fake.requests == [(path, body)]
+
+
+def test_every_request_carries_the_user_in_a_header_and_not_in_the_body(fake):
+    fake.answer(200, {"file_id": "f1"})
+    NativeClient(fake.url, "ana", "secreta").put("a.txt", b"x")
+
+    # base64 de "ana:secreta"
+    assert fake.headers[0]["Authorization"] == "Basic YW5hOnNlY3JldGE="
+    assert "user" not in fake.requests[0][1]
+
+
+def test_check_returns_the_name_of_the_user(fake):
+    fake.answer(200, {"user": "ana"})
+
+    assert NativeClient(fake.url, "ana", "secreta").check() == "ana"
+    assert fake.requests == [("/auth/check", {})]
+
+
+def test_a_wrong_password_is_unauthorized(fake):
+    fake.answer(401, {"error": "Unauthorized", "message": "usuario o contraseña incorrectos"})
+
+    with pytest.raises(Unauthorized):
+        NativeClient(fake.url, "ana", "mala").check()
 
 
 def test_an_address_the_gateway_does_not_have_is_an_unknown_operation(fake):
     fake.answer(404, b"404 page not found\n")
 
     with pytest.raises(UnknownOperation):
-        NativeClient(fake.url).list()
+        NativeClient(fake.url, "ana", "secreta").list()
 
 
 @pytest.mark.parametrize("name", ERRORS)
@@ -139,15 +164,14 @@ def test_each_contract_error_is_its_own_exception(fake, name):
     fake.answer(400, {"error": name, "message": "lo que pasó"})
 
     with pytest.raises(ERRORS[name], match="lo que pasó"):
-        NativeClient(fake.url).get("f1")
+        NativeClient(fake.url, "ana", "secreta").get("f1")
 
 
 def test_every_error_of_the_go_api_has_an_exception():
     source = (ROOT / "native/internal/api/errors.go").read_text(encoding="utf-8")
     names = set(re.findall(r'^(?:const)?\s*\w+\s*= "(\w+)"', source, re.MULTILINE))
 
-    # TODO(N2): Unauthorized llega con los usuarios.
-    assert names - {"Unauthorized"} == set(ERRORS)
+    assert names == set(ERRORS)
 
 
 @pytest.mark.parametrize("status, body", [(500, b"ups"), (500, {"error": "Raro"}), (200, b"no es json"), (200, b"[]")])
@@ -155,24 +179,24 @@ def test_an_answer_outside_the_contract_is_service_unavailable(fake, status, bod
     fake.answer(status, body)
 
     with pytest.raises(ServiceUnavailable):
-        NativeClient(fake.url).get("f1")
+        NativeClient(fake.url, "ana", "secreta").get("f1")
 
 
 def test_a_gateway_that_is_too_slow_is_service_unavailable(fake):
     fake.delay = 0.5
     with pytest.raises(ServiceUnavailable):
-        NativeClient(fake.url, timeout=0.1).get("f1")
+        NativeClient(fake.url, "ana", "secreta", timeout=0.1).get("f1")
 
 
 def test_a_gateway_that_is_down_is_service_unavailable():
     gateway = FakeGateway()
     gateway.close()
     with pytest.raises(ServiceUnavailable):
-        NativeClient(gateway.url).get("f1")
+        NativeClient(gateway.url, "ana", "secreta").get("f1")
 
 
 def test_wrong_types_are_rejected_without_sending_anything(fake):
-    client = NativeClient(fake.url)
+    client = NativeClient(fake.url, "ana", "secreta")
 
     for name in [None, 7, b"a.txt"]:
         with pytest.raises(TypeError):

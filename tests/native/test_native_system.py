@@ -1,45 +1,64 @@
 """Comprueba que las pruebas pueden encender, apagar y romper el sistema nativo."""
 
+import hashlib
 import socket
 
 import pytest
-from native_client import NativeClient
 from native_system import NativeSystem
 
 from tagfs.model import FileNotFound, ServiceUnavailable
 
 
-def test_a_file_goes_through_the_three_programs(system, gateway):
+def copies_of(system, content):
+    key = hashlib.sha256(content).hexdigest()
+    return [node for node in system.stores if (system.data_dir(node) / key).exists()]
+
+
+def test_a_file_goes_through_every_program(system):
+    gateway = system.client("test01")
     file_id = gateway.put("foto.jpg", b"hola", {"Playa"})
 
     assert gateway.get(file_id) == ("foto.jpg", b"hola", {"playa"}, 1)
+    assert copies_of(system, b"hola") == system.stores
     assert file_id in system.log("gateway")
 
 
-def test_each_system_starts_empty(programs, tmp_path, gateway):
-    file_id = gateway.put("a.txt", b"x")
+def test_another_system_does_not_share_anything(system, programs, tmp_path):
+    file_id = system.client("test01").put("a.txt", b"x")
     directory = tmp_path / "otro"
     directory.mkdir()
 
     with NativeSystem(programs, directory) as other:
         with pytest.raises(FileNotFound):
-            NativeClient(other.url).get(file_id)
+            other.client("test01").get(file_id)
 
 
-def test_content_survives_killing_the_store(system, gateway):
+def test_content_survives_restarting_every_store(system):
+    gateway = system.client("test01")
     file_id = gateway.put("foto.jpg", b"hola")
 
-    system.kill("store")
-    system.start("store")
+    for node in system.stores:
+        system.kill(node)
+    for node in system.stores:
+        system.start(node)
 
     assert gateway.get(file_id).content == b"hola"
 
 
-def test_a_dead_meta_gives_service_unavailable(system, gateway):
+def test_a_file_can_be_read_with_one_store_down(system):
+    gateway = system.client("test01")
+    file_id = gateway.put("foto.jpg", b"hola")
+
+    system.kill(system.stores[0])
+
+    assert gateway.get(file_id).content == b"hola"
+
+
+def test_a_dead_meta_gives_service_unavailable(system):
     system.kill("meta")
 
     with pytest.raises(ServiceUnavailable):
-        gateway.put("foto.jpg", b"hola")
+        system.client("test01").put("foto.jpg", b"hola")
 
 
 def test_everything_is_off_at_the_end_even_after_an_error(programs, tmp_path):

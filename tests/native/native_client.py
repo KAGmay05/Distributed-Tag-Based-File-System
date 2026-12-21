@@ -31,6 +31,10 @@ from tagfs.model import (
 DEFAULT_TIMEOUT = 35.0
 
 
+class Unauthorized(TagFSError):
+    """El usuario no existe o la contraseña no es la suya."""
+
+
 class InvalidRequest(TagFSError):
     """El gateway no entendió la petición."""
 
@@ -55,6 +59,7 @@ ERRORS = {
     "ContentCorrupted": ContentCorrupted,
     "StorageUnavailable": StorageUnavailable,
     "InvalidRequest": InvalidRequest,
+    "Unauthorized": Unauthorized,
 }
 
 
@@ -68,14 +73,17 @@ class StoredFile(NamedTuple):
 
 
 class NativeClient:
-    """Un cliente de un gateway.
+    """Un cliente de un gateway, con el usuario que hace las peticiones.
 
     Todo cambio acepta request_id. Para reintentar uno que quizá se hizo, hay que
     repetir el mismo; si no se da, cada llamada usa uno nuevo.
     """
 
-    def __init__(self, base_url: str, *, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(self, base_url: str, user: str, password: str, *, timeout: float = DEFAULT_TIMEOUT) -> None:
         self._base_url = base_url.rstrip("/")
+        # Basic Auth: el usuario y la contraseña van en una cabecera, nunca en el cuerpo.
+        credentials = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+        self._authorization = f"Basic {credentials}"
         self._timeout = timeout
         # Sin proxies: los del sistema no sirven para llegar a los nodos.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -96,6 +104,10 @@ class NativeClient:
         return self._change(
             "/files/put", request_id, name=name, tags=_tag_list(tags), content=encoded
         )["file_id"]
+
+    def check(self) -> str:
+        """Devuelve el nombre del usuario si la contraseña es correcta."""
+        return self._call("/auth/check", {})["user"]
 
     def get(self, file_id: FileId) -> StoredFile:
         answer = self._call("/files/get", {"file_id": file_id})
@@ -161,7 +173,7 @@ class NativeClient:
         request = urllib.request.Request(
             self._base_url + path,
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", "Authorization": self._authorization},
         )
         try:
             try:
