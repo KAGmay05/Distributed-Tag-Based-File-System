@@ -177,7 +177,7 @@ func TestARestartedNodeMustRememberItsTermAndItsVote(t *testing.T) {
 				net.tolerant = !safe
 				for range 1000 {
 					if net.random.IntN(5) == 0 {
-						net.restart(ids[net.random.IntN(len(ids))], tc.keepTerm, tc.keepVote)
+						net.restart(ids[net.random.IntN(len(ids))], memory{term: tc.keepTerm, vote: tc.keepVote, log: true})
 						restarts++
 					}
 					net.tick()
@@ -193,9 +193,9 @@ func TestARestartedNodeMustRememberItsTermAndItsVote(t *testing.T) {
 				net.waitForLeader(1000)
 			}
 
-			t.Logf("%d reinicios; dos líderes en un mandato en %d de %d simulaciones", restarts, broken, simulations)
+			t.Logf("%d reinicios; alguna regla de seguridad rota en %d de %d simulaciones", restarts, broken, simulations)
 			if !safe && broken == 0 {
-				t.Fatalf("ninguna simulación dio dos líderes en un mandato: la prueba no ve el daño de olvidar")
+				t.Fatalf("ninguna simulación rompió una regla de seguridad: la prueba no ve el daño de olvidar")
 			}
 		})
 	}
