@@ -20,7 +20,8 @@ const (
 	exitUnavailable = 3 // el sistema no contestó: si era un cambio, quizá se hizo
 )
 
-const defaultGateway = "localhost:8080"
+// defaultGateway es donde escucha el gateway si se arranca sin -addr.
+const defaultGateway = "localhost:8100"
 
 // cli guarda todo lo que el programa usa del mundo exterior. En las pruebas
 // se cambia por textos y funciones falsas.
