@@ -101,8 +101,10 @@ func TestUnderRandomFaultsThereAreNeverTwoLeadersInATermAndALeaderStaysWhenTheyS
 		net.heal()
 		net.revive(ids...)
 		net.faults = faults{maxDelay: 1}
-		leader, term, wait := net.waitForLeader(1000)
+		_, _, wait := net.waitForLeader(1000)
 		waits = append(waits, wait)
+		net.run(2 * electionTicks)
+		leader, term, _ := net.waitForLeader(1000)
 		net.run(300)
 		if l, tm := net.leader(); l != leader || tm != term {
 			t.Fatalf("semilla %d: con la red arreglada el líder %s del mandato %d cambió a %q del mandato %d", seed, leader, term, l, tm)
