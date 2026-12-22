@@ -13,10 +13,12 @@ func heartbeat(from, to string, term uint64) Message {
 	return Message{Type: AppendRequest, From: from, To: to, Term: term}
 }
 
-func heartbeatsFrom(id string, term uint64) []Message {
+func firstHeartbeatsFrom(id string, term uint64) []Message {
 	var messages []Message
 	for _, peer := range peersOf(id) {
-		messages = append(messages, heartbeat(id, peer, term))
+		m := heartbeat(id, peer, term)
+		m.Entries = []Entry{noop(1, term)}
+		messages = append(messages, m)
 	}
 	return messages
 }
@@ -43,7 +45,7 @@ func TestACandidateLeadsWithThreeVotesAndSendsHeartbeatsAtOnce(t *testing.T) {
 	}
 
 	replies := n.Step(voteFor("n3", "n1", 1))
-	if want := heartbeatsFrom("n1", 1); !sameMessages(replies, want) {
+	if want := firstHeartbeatsFrom("n1", 1); !sameMessages(replies, want) {
 		t.Fatalf("al ganar envió %+v, quería %+v", replies, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Leader, Term: 1, Leader: "n1"}); got != want {
@@ -110,7 +112,7 @@ func TestALeaderSendsAHeartbeatEveryTwoTicksAndNeverCampaigns(t *testing.T) {
 		got := n.Tick()
 		var want []Message
 		if tick%heartbeatTicks == 0 {
-			want = heartbeatsFrom("n1", 1)
+			want = firstHeartbeatsFrom("n1", 1)
 		}
 		if !sameMessages(got, want) {
 			t.Fatalf("tick %d: envió %+v, quería %+v", tick, got, want)

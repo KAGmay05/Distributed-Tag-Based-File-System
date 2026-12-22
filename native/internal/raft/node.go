@@ -92,6 +92,8 @@ type Node struct {
 	log      []Entry
 	next     map[string]uint64
 	match    map[string]uint64
+	commit   uint64
+	applied  uint64
 }
 
 func NewNode(config Config) (*Node, error) {
@@ -132,7 +134,17 @@ func (n *Node) Propose(command []byte) (Entry, []Message, error) {
 	}
 	entry := Entry{Index: n.lastIndex() + 1, Term: n.term, Command: command}
 	n.log = append(n.log, Entry{Index: entry.Index, Term: entry.Term, Command: bytes.Clone(command)})
+	n.advanceCommit()
 	return entry, n.replicate(), nil
+}
+
+func (n *Node) Committed() []Entry {
+	if n.applied >= n.commit {
+		return nil
+	}
+	entries := slices.Clone(n.log[n.applied:n.commit])
+	n.applied = n.commit
+	return entries
 }
 
 func (n *Node) Step(m Message) []Message {
@@ -199,7 +211,9 @@ func (n *Node) appendEntries(m Message) Message {
 			break
 		}
 	}
-	return n.answerAppend(m, true, m.Index+uint64(len(m.Entries)))
+	verified := m.Index + uint64(len(m.Entries))
+	n.commit = max(n.commit, min(m.Commit, verified))
+	return n.answerAppend(m, true, verified)
 }
 
 func (n *Node) answerAppend(m Message, granted bool, index uint64) Message {
@@ -260,6 +274,8 @@ func (n *Node) becomeLeader() []Message {
 	for _, peer := range n.config.Peers {
 		n.next[peer] = n.lastIndex() + 1
 	}
+	n.log = append(n.log, Entry{Index: n.lastIndex() + 1, Term: n.term})
+	n.advanceCommit()
 	return n.replicate()
 }
 
@@ -278,7 +294,10 @@ func (n *Node) appendTo(peer string) Message {
 	if end := min(n.lastIndex(), next-1+uint64(n.config.MaxEntries)); end >= next {
 		entries = slices.Clone(n.log[next-1 : end])
 	}
-	return Message{Type: AppendRequest, From: n.config.ID, To: peer, Term: n.term, Index: next - 1, LogTerm: previous, Entries: entries}
+	return Message{
+		Type: AppendRequest, From: n.config.ID, To: peer, Term: n.term,
+		Index: next - 1, LogTerm: previous, Entries: entries, Commit: n.commit,
+	}
 }
 
 func (n *Node) progress(m Message) []Message {
@@ -293,11 +312,26 @@ func (n *Node) progress(m Message) []Message {
 	} else {
 		n.next[peer] = max(match+1, min(next, m.Index+1))
 	}
+	if n.match[peer] != match {
+		n.advanceCommit()
+	}
 	moved := n.next[peer] != next || n.match[peer] != match
 	if !moved || n.next[peer] > n.lastIndex() {
 		return nil
 	}
 	return []Message{n.appendTo(peer)}
+}
+
+func (n *Node) advanceCommit() {
+	matches := []uint64{n.lastIndex()}
+	for _, peer := range n.config.Peers {
+		matches = append(matches, n.match[peer])
+	}
+	slices.Sort(matches)
+	candidate := matches[len(matches)-n.majority()]
+	if term, _ := n.termAt(candidate); candidate > n.commit && term == n.term {
+		n.commit = candidate
+	}
 }
 
 func (n *Node) lastIndex() uint64 {

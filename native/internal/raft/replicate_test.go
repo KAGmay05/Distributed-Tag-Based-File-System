@@ -69,17 +69,17 @@ func checkProgress(t *testing.T, n *Node, peer string, next, match uint64) {
 
 func TestANewLeaderStartsEveryFollowerRightAfterItsLastEntry(t *testing.T) {
 	_, messages := leaderAt(t, 2, logOf(1, 1)...)
-	checkMessages(t, messages, appendsToAll(2, 2, 1))
+	checkMessages(t, messages, appendsToAll(2, 2, 1, noop(3, 2)))
 }
 
 func TestProposeSendsEverythingTheFollowerStillLacks(t *testing.T) {
 	n, _ := leaderAt(t, 1)
 
 	_, messages, _ := n.Propose([]byte("a"))
-	checkMessages(t, messages, appendsToAll(1, 0, 0, entry(1, 1, "a")))
+	checkMessages(t, messages, appendsToAll(1, 0, 0, noop(1, 1), entry(2, 1, "a")))
 
 	_, messages, _ = n.Propose([]byte("b"))
-	checkMessages(t, messages, appendsToAll(1, 0, 0, entry(1, 1, "a"), entry(2, 1, "b")))
+	checkMessages(t, messages, appendsToAll(1, 0, 0, noop(1, 1), entry(2, 1, "a"), entry(3, 1, "b")))
 }
 
 func TestAnAnswerMovesOnlyThatFollowerForward(t *testing.T) {
@@ -87,15 +87,15 @@ func TestAnAnswerMovesOnlyThatFollowerForward(t *testing.T) {
 	propose(t, n, "a")
 	propose(t, n, "b")
 
-	if replies := n.Step(answerFrom("n2", 1, true, 2)); len(replies) > 0 {
+	if replies := n.Step(answerFrom("n2", 1, true, 3)); len(replies) > 0 {
 		t.Fatalf("n2 ya lo tenía todo y le envió %+v", replies)
 	}
-	checkProgress(t, n, "n2", 3, 2)
+	checkProgress(t, n, "n2", 4, 3)
 
 	_, messages, _ := n.Propose([]byte("c"))
-	want := []Message{appendFrom("n2", 1, 2, 1, entry(3, 1, "c"))}
+	want := []Message{appendFrom("n2", 1, 3, 1, entry(4, 1, "c"))}
 	for _, peer := range []string{"n3", "n4", "n5"} {
-		want = append(want, appendFrom(peer, 1, 0, 0, entry(1, 1, "a"), entry(2, 1, "b"), entry(3, 1, "c")))
+		want = append(want, appendFrom(peer, 1, 0, 0, noop(1, 1), entry(2, 1, "a"), entry(3, 1, "b")))
 	}
 	checkMessages(t, messages, want)
 
@@ -109,9 +109,9 @@ func TestAFollowerFarBehindGetsOneBatchAfterAnother(t *testing.T) {
 	log := slices.Clone(n.log)
 
 	checkMessages(t, n.Step(answerFrom("n2", 1, true, 3)), []Message{appendFrom("n2", 1, 3, 1, log[3:6]...)})
-	checkMessages(t, n.Step(answerFrom("n2", 1, true, 6)), []Message{appendFrom("n2", 1, 6, 1, log[6:7]...)})
-	checkMessages(t, n.Step(answerFrom("n2", 1, true, 7)), nil)
-	checkProgress(t, n, "n2", 8, 7)
+	checkMessages(t, n.Step(answerFrom("n2", 1, true, 6)), []Message{appendFrom("n2", 1, 6, 1, log[6:8]...)})
+	checkMessages(t, n.Step(answerFrom("n2", 1, true, 8)), nil)
+	checkProgress(t, n, "n2", 9, 8)
 }
 
 func TestARefusalMovesBackToTheHintAndTriesAgainAtOnce(t *testing.T) {
@@ -121,8 +121,8 @@ func TestARefusalMovesBackToTheHintAndTriesAgainAtOnce(t *testing.T) {
 	checkMessages(t, n.Step(answerFrom("n2", 3, false, 2)), []Message{appendFrom("n2", 3, 2, 1, log[2:5]...)})
 	checkProgress(t, n, "n2", 3, 0)
 
-	checkMessages(t, n.Step(answerFrom("n3", 3, false, 5)), []Message{appendFrom("n3", 3, 5, 2, log[5:6]...)})
-	checkMessages(t, n.Step(answerFrom("n3", 3, false, 4)), []Message{appendFrom("n3", 3, 4, 2, log[4:6]...)})
+	checkMessages(t, n.Step(answerFrom("n3", 3, false, 5)), []Message{appendFrom("n3", 3, 5, 2, log[5:7]...)})
+	checkMessages(t, n.Step(answerFrom("n3", 3, false, 4)), []Message{appendFrom("n3", 3, 4, 2, log[4:7]...)})
 	checkProgress(t, n, "n3", 5, 0)
 }
 
@@ -147,7 +147,7 @@ func TestOldOrRepeatedAnswersNeverMoveAFollowerBack(t *testing.T) {
 	}
 
 	_, heartbeats := ticksUntilMessages(t, n)
-	if got, want := heartbeats[0], appendFrom("n2", 1, 6, 1, log[6:7]...); !sameMessage(got, want) {
+	if got, want := heartbeats[0], appendFrom("n2", 1, 6, 1, log[6:8]...); !sameMessage(got, want) {
 		t.Fatalf("latido a n2 = %+v, quería %+v", got, want)
 	}
 }
@@ -168,7 +168,7 @@ func TestImpossibleOrForeignAnswersChangeNothing(t *testing.T) {
 	n, _ := leaderAt(t, 2, logOf(1, 1)...)
 
 	for _, m := range []Message{
-		answerFrom("n2", 2, true, 3),
+		answerFrom("n2", 2, true, 4),
 		answerFrom("n2", 2, true, 99),
 		answerFrom("n2", 1, true, 2),
 		answerFrom("n2", 1, false, 0),
@@ -183,8 +183,8 @@ func TestImpossibleOrForeignAnswersChangeNothing(t *testing.T) {
 func TestANewTermStartsTheProgressOfEveryFollowerAgain(t *testing.T) {
 	n, _ := leaderAt(t, 1)
 	proposeAll(t, n, 2)
-	n.Step(answerFrom("n2", 1, true, 2))
-	checkProgress(t, n, "n2", 3, 2)
+	n.Step(answerFrom("n2", 1, true, 3))
+	checkProgress(t, n, "n2", 4, 3)
 
 	n.Step(heartbeat("n3", "n1", 2))
 	ticksUntilMessages(t, n)
@@ -193,11 +193,11 @@ func TestANewTermStartsTheProgressOfEveryFollowerAgain(t *testing.T) {
 	if got := n.Status(); got.Role != Leader || got.Term != 3 {
 		t.Fatalf("Status() = %+v, quería líder en el mandato 3", got)
 	}
-	checkMessages(t, messages, appendsToAll(3, 2, 1))
-	checkProgress(t, n, "n2", 3, 0)
+	checkMessages(t, messages, appendsToAll(3, 3, 1, noop(4, 3)))
+	checkProgress(t, n, "n2", 4, 0)
 
 	log := slices.Clone(n.log)
-	checkMessages(t, n.Step(answerFrom("n2", 3, false, 0)), []Message{appendFrom("n2", 3, 0, 0, log...)})
+	checkMessages(t, n.Step(answerFrom("n2", 3, false, 0)), []Message{appendFrom("n2", 3, 0, 0, log[:3]...)})
 }
 
 func TestBatchesAreCopiesThatDoNotChangeWithTheLog(t *testing.T) {
@@ -206,9 +206,9 @@ func TestBatchesAreCopiesThatDoNotChangeWithTheLog(t *testing.T) {
 	_, messages, _ := n.Propose([]byte("b"))
 	sent := messages[0]
 
-	n.Step(appendRequest(2, 1, 1, entry(2, 2, "x")))
-	checkLog(t, n, entry(1, 1, "a"), entry(2, 2, "x"))
-	if want := []Entry{entry(1, 1, "a"), entry(2, 1, "b")}; !sameEntries(sent.Entries, want) {
+	n.Step(appendRequest(2, 2, 1, entry(3, 2, "x")))
+	checkLog(t, n, noop(1, 1), entry(2, 1, "a"), entry(3, 2, "x"))
+	if want := []Entry{noop(1, 1), entry(2, 1, "a"), entry(3, 1, "b")}; !sameEntries(sent.Entries, want) {
 		t.Fatalf("el lote ya enviado cambió a %s, quería %s", describe(sent.Entries), describe(want))
 	}
 }
@@ -262,76 +262,76 @@ func TestALeaderRepairsTheFollowersOfFigure7(t *testing.T) {
 			follower := followerNamed(t, "n2", 8, branchOf(leader.log, terms...)...)
 
 			steps := exchange(t, leader, follower, messages)
-			if !sameEntries(follower.log[:len(leaderTerms)], leader.log) {
-				t.Fatalf("quedó %s, quería empezar por %s", describe(follower.log), describe(leader.log))
-			}
-			if got := leader.match["n2"]; got != uint64(len(leaderTerms)) {
-				t.Fatalf("match = %d, quería %d", got, len(leaderTerms))
-			}
-
-			_, more, _ := leader.Propose([]byte("nuevo"))
-			exchange(t, leader, follower, more)
 			checkLog(t, follower, leader.log...)
+			if got, want := leader.match["n2"], leader.lastIndex(); got != want {
+				t.Fatalf("match = %d, quería %d", got, want)
+			}
 			t.Logf("se arregló con %d mensajes", steps)
 		})
 	}
 }
 
-func deliver(nodes map[string]*Node, queue []Message, skip string) {
+func deliver(nodes map[string]*Node, queue []Message, away ...string) {
 	for len(queue) > 0 {
 		m := queue[0]
 		queue = queue[1:]
-		if m.To != skip && m.From != skip {
+		if !slices.Contains(away, m.To) && !slices.Contains(away, m.From) {
 			queue = append(queue, nodes[m.To].Step(m)...)
 		}
 	}
 }
 
-func tickAll(nodes map[string]*Node, skip string) {
+func tickAll(nodes map[string]*Node, away ...string) {
 	for _, id := range ids {
-		if id != skip {
-			deliver(nodes, nodes[id].Tick(), skip)
+		if !slices.Contains(away, id) {
+			deliver(nodes, nodes[id].Tick(), away...)
 		}
 	}
+}
+
+func electWithoutLosses(t *testing.T, nodes map[string]*Node, seed uint64) (string, uint64) {
+	t.Helper()
+	for tick := 1; tick <= 10*electionTicks; tick++ {
+		tickAll(nodes)
+		if leader, term := agreedLeader(nodes); leader != "" {
+			return leader, term
+		}
+	}
+	t.Fatalf("semilla %d: sin líder tras %d ticks", seed, 10*electionTicks)
+	return "", 0
 }
 
 func TestWithoutLossesEveryFollowerGetsEachCommandAndOneThatWasAwayCatchesUpAtTheNextHeartbeat(t *testing.T) {
 	for seed := range uint64(50) {
 		nodes := newCluster(t, seed)
-		leader, term := "", uint64(0)
-		for tick := 1; leader == ""; tick++ {
-			if tick > 10*electionTicks {
-				t.Fatalf("semilla %d: sin líder tras %d ticks", seed, tick)
-			}
-			tickAll(nodes, "")
-			leader, term = agreedLeader(nodes)
-		}
+		leader, term := electWithoutLosses(t, nodes, seed)
 		away := othersThan(leader)[0]
-		proposeAt := func(i int, skip string) {
+		proposeAt := func(i int, away ...string) {
 			_, messages, err := nodes[leader].Propose([]byte(fmt.Sprintf("c%d", i)))
 			if err != nil {
 				t.Fatalf("semilla %d: Propose en el líder %s: %v", seed, leader, err)
 			}
-			deliver(nodes, messages, skip)
+			deliver(nodes, messages, away...)
 		}
 
 		for i := 1; i <= 5; i++ {
-			proposeAt(i, "")
+			proposeAt(i)
 		}
 		for _, id := range ids {
 			checkLog(t, nodes[id], nodes[leader].log...)
 		}
+		shared := len(nodes[leader].log)
 
 		for i := 6; i <= 30; i++ {
 			proposeAt(i, away)
 			tickAll(nodes, away)
 		}
-		if got := len(nodes[away].log); got != 5 {
-			t.Fatalf("semilla %d: %s estaba fuera y tiene %d entradas, quería 5", seed, away, got)
+		if got := len(nodes[away].log); got != shared {
+			t.Fatalf("semilla %d: %s estaba fuera y tiene %d entradas, quería %d", seed, away, got, shared)
 		}
 
 		for range heartbeatTicks {
-			tickAll(nodes, "")
+			tickAll(nodes)
 		}
 		for _, id := range ids {
 			checkLog(t, nodes[id], nodes[leader].log...)
