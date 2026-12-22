@@ -289,21 +289,7 @@ func tickWithoutLosses(nodes map[string]*Node) {
 }
 
 func agreedLeader(nodes map[string]*Node) (string, uint64) {
-	leader, term := "", uint64(0)
-	for _, id := range ids {
-		if s := nodes[id].Status(); s.Role == Leader {
-			if leader != "" {
-				return "", 0
-			}
-			leader, term = id, s.Term
-		}
-	}
-	for _, id := range ids {
-		if s := nodes[id].Status(); leader == "" || s.Term != term || s.Leader != leader {
-			return "", 0
-		}
-	}
-	return leader, term
+	return leaderAmong(nodes, ids)
 }
 
 func TestFiveNodesWithoutLossesAgreeOnOneLeaderThatLasts(t *testing.T) {

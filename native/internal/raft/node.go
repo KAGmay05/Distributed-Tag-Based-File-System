@@ -185,9 +185,16 @@ func (n *Node) accepts(m Message) bool {
 }
 
 func wellFormed(m Message) bool {
-	if m.Type != AppendRequest {
-		return true
+	switch m.Type {
+	case VoteRequest:
+		return m.LogTerm < m.Term && (m.Index == 0) == (m.LogTerm == 0)
+	case AppendRequest:
+		return wellFormedAppend(m)
 	}
+	return true
+}
+
+func wellFormedAppend(m Message) bool {
 	if m.LogTerm > m.Term || (m.Index == 0 && m.LogTerm != 0) {
 		return false
 	}
@@ -223,12 +230,17 @@ func (n *Node) answerAppend(m Message, granted bool, index uint64) Message {
 }
 
 func (n *Node) answerVote(m Message) Message {
-	granted := m.Term == n.term && (n.votedFor == "" || n.votedFor == m.From)
+	granted := m.Term == n.term && (n.votedFor == "" || n.votedFor == m.From) && n.upToDate(m)
 	if granted {
 		n.votedFor = m.From
 		n.resetTimer()
 	}
 	return n.reply(m, VoteResponse, granted)
+}
+
+func (n *Node) upToDate(m Message) bool {
+	last := n.lastTerm()
+	return m.LogTerm > last || (m.LogTerm == last && m.Index >= n.lastIndex())
 }
 
 func (n *Node) countVote(from string) []Message {
@@ -262,7 +274,7 @@ func (n *Node) campaign() []Message {
 	if len(n.votes) >= n.majority() {
 		return n.becomeLeader()
 	}
-	return n.broadcast(VoteRequest)
+	return n.requestVotes()
 }
 
 func (n *Node) becomeLeader() []Message {
@@ -362,10 +374,13 @@ func (n *Node) resetTimer() {
 	n.timeout = n.config.ElectionTicks + n.config.Rand.IntN(n.config.ElectionTicks)
 }
 
-func (n *Node) broadcast(kind MessageType) []Message {
+func (n *Node) requestVotes() []Message {
 	messages := make([]Message, 0, len(n.config.Peers))
 	for _, peer := range n.config.Peers {
-		messages = append(messages, Message{Type: kind, From: n.config.ID, To: peer, Term: n.term})
+		messages = append(messages, Message{
+			Type: VoteRequest, From: n.config.ID, To: peer, Term: n.term,
+			Index: n.lastIndex(), LogTerm: n.lastTerm(),
+		})
 	}
 	return messages
 }
