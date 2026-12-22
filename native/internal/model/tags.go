@@ -8,6 +8,8 @@ import (
 	"tagfs/internal/api"
 )
 
+const maxTags = 100
+
 var reservedWords = map[string]bool{"and": true, "or": true, "not": true}
 
 func NormalizeTag(tag string) (string, error) {
@@ -19,6 +21,9 @@ func NormalizeTag(tag string) (string, error) {
 }
 
 func NormalizeTags(tags []string) ([]string, error) {
+	if len(tags) > maxTags {
+		return nil, Errorf(api.InvalidTag, "demasiadas etiquetas en una petición: %d, el máximo es %d", len(tags), maxTags)
+	}
 	normalized := make([]string, 0, len(tags))
 	for _, tag := range tags {
 		valid, err := NormalizeTag(tag)

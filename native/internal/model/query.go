@@ -8,7 +8,10 @@ import (
 	"tagfs/internal/api"
 )
 
-const maxQueryDepth = 100
+const (
+	maxQueryDepth  = 100
+	maxQueryTokens = 1000
+)
 
 type Expr interface {
 	isExpr()
@@ -42,7 +45,11 @@ func tokenize(text string) []string {
 }
 
 func ParseQuery(text string) (Expr, error) {
-	p := &parser{tokens: tokenize(text)}
+	tokens := tokenize(text)
+	if len(tokens) > maxQueryTokens {
+		return nil, invalidQuery("la consulta es demasiado larga: %d símbolos, el máximo es %d", len(tokens), maxQueryTokens)
+	}
+	p := &parser{tokens: tokens}
 	expr, err := p.or()
 	if err != nil {
 		return nil, err
