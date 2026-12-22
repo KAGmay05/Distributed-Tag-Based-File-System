@@ -144,10 +144,11 @@ func (n *Node) Step(m Message) []Message {
 			return n.countVote(m.From)
 		}
 	case AppendRequest:
-		if m.Term == n.term {
-			n.follow(m.From)
+		if m.Term < n.term {
+			return []Message{n.reply(m, AppendResponse, false)}
 		}
-		return []Message{n.reply(m, AppendResponse, false)}
+		n.follow(m.From)
+		return []Message{n.appendEntries(m)}
 	}
 	return nil
 }
@@ -158,7 +159,43 @@ func (n *Node) accepts(m Message) bool {
 	default:
 		return false
 	}
-	return m.Term > 0 && m.To == n.config.ID && slices.Contains(n.config.Peers, m.From)
+	return m.Term > 0 && m.To == n.config.ID && slices.Contains(n.config.Peers, m.From) && wellFormed(m)
+}
+
+func wellFormed(m Message) bool {
+	if m.Type != AppendRequest {
+		return true
+	}
+	if m.LogTerm > m.Term || (m.Index == 0 && m.LogTerm != 0) {
+		return false
+	}
+	previous := m.LogTerm
+	for i, e := range m.Entries {
+		if e.Index != m.Index+1+uint64(i) || e.Term == 0 || e.Term < previous || e.Term > m.Term {
+			return false
+		}
+		previous = e.Term
+	}
+	return true
+}
+
+func (n *Node) appendEntries(m Message) Message {
+	if term, ok := n.termAt(m.Index); !ok || term != m.LogTerm {
+		return n.answerAppend(m, false, min(m.Index-1, n.lastIndex()))
+	}
+	for i, e := range m.Entries {
+		if term, ok := n.termAt(e.Index); !ok || term != e.Term {
+			n.log = append(n.log[:e.Index-1], m.Entries[i:]...)
+			break
+		}
+	}
+	return n.answerAppend(m, true, m.Index+uint64(len(m.Entries)))
+}
+
+func (n *Node) answerAppend(m Message, granted bool, index uint64) Message {
+	answer := n.reply(m, AppendResponse, granted)
+	answer.Index = index
+	return answer
 }
 
 func (n *Node) answerVote(m Message) Message {

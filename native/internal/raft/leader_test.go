@@ -156,7 +156,7 @@ func TestACandidateThatHearsTheLeaderOfItsTermFollowsIt(t *testing.T) {
 	becomeCandidate(t, n)
 
 	got := onlyReply(t, n.Step(heartbeat("n2", "n1", 1)))
-	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 1}
+	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 1, Granted: true}
 	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
@@ -172,7 +172,7 @@ func TestAFollowerFollowsTheLeaderOfAHigherTerm(t *testing.T) {
 	n := newNode(t, "n1", 1)
 
 	got := onlyReply(t, n.Step(heartbeat("n2", "n1", 2)))
-	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 2}
+	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 2, Granted: true}
 	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
