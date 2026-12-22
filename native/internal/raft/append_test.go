@@ -10,7 +10,12 @@ import (
 
 func followerWith(t *testing.T, term uint64, log ...Entry) *Node {
 	t.Helper()
-	n := newNode(t, "n1", 1)
+	return followerNamed(t, "n1", term, log...)
+}
+
+func followerNamed(t *testing.T, id string, term uint64, log ...Entry) *Node {
+	t.Helper()
+	n := newNode(t, id, 1)
 	raiseTerm(t, n, term)
 	n.log = slices.Clone(log)
 	return n

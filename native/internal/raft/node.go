@@ -38,6 +38,7 @@ type Config struct {
 	Peers          []string
 	HeartbeatTicks int
 	ElectionTicks  int
+	MaxEntries     int
 	Rand           *rand.Rand
 }
 
@@ -63,6 +64,9 @@ func (c Config) validate() error {
 	if c.ElectionTicks <= c.HeartbeatTicks {
 		return fmt.Errorf("ElectionTicks (%d) tiene que ser mayor que HeartbeatTicks (%d)", c.ElectionTicks, c.HeartbeatTicks)
 	}
+	if c.MaxEntries < 1 {
+		return fmt.Errorf("MaxEntries es %d y tiene que ser al menos 1", c.MaxEntries)
+	}
 	if c.Rand == nil {
 		return errors.New("falta Rand")
 	}
@@ -86,6 +90,8 @@ type Node struct {
 	elapsed  int
 	timeout  int
 	log      []Entry
+	next     map[string]uint64
+	match    map[string]uint64
 }
 
 func NewNode(config Config) (*Node, error) {
@@ -109,7 +115,7 @@ func (n *Node) Tick() []Message {
 			return nil
 		}
 		n.elapsed = 0
-		return n.broadcast(AppendRequest)
+		return n.replicate()
 	}
 	if n.elapsed < n.timeout {
 		return nil
@@ -126,7 +132,7 @@ func (n *Node) Propose(command []byte) (Entry, []Message, error) {
 	}
 	entry := Entry{Index: n.lastIndex() + 1, Term: n.term, Command: command}
 	n.log = append(n.log, Entry{Index: entry.Index, Term: entry.Term, Command: bytes.Clone(command)})
-	return entry, nil, nil
+	return entry, n.replicate(), nil
 }
 
 func (n *Node) Step(m Message) []Message {
@@ -149,6 +155,10 @@ func (n *Node) Step(m Message) []Message {
 		}
 		n.follow(m.From)
 		return []Message{n.appendEntries(m)}
+	case AppendResponse:
+		if n.role == Leader && m.Term == n.term {
+			return n.progress(m)
+		}
 	}
 	return nil
 }
@@ -245,7 +255,49 @@ func (n *Node) becomeLeader() []Message {
 	n.role = Leader
 	n.leader = n.config.ID
 	n.elapsed = 0
-	return n.broadcast(AppendRequest)
+	n.next = make(map[string]uint64, len(n.config.Peers))
+	n.match = make(map[string]uint64, len(n.config.Peers))
+	for _, peer := range n.config.Peers {
+		n.next[peer] = n.lastIndex() + 1
+	}
+	return n.replicate()
+}
+
+func (n *Node) replicate() []Message {
+	messages := make([]Message, 0, len(n.config.Peers))
+	for _, peer := range n.config.Peers {
+		messages = append(messages, n.appendTo(peer))
+	}
+	return messages
+}
+
+func (n *Node) appendTo(peer string) Message {
+	next := n.next[peer]
+	previous, _ := n.termAt(next - 1)
+	var entries []Entry
+	if end := min(n.lastIndex(), next-1+uint64(n.config.MaxEntries)); end >= next {
+		entries = slices.Clone(n.log[next-1 : end])
+	}
+	return Message{Type: AppendRequest, From: n.config.ID, To: peer, Term: n.term, Index: next - 1, LogTerm: previous, Entries: entries}
+}
+
+func (n *Node) progress(m Message) []Message {
+	peer := m.From
+	next, match := n.next[peer], n.match[peer]
+	if m.Granted {
+		if m.Index > n.lastIndex() {
+			return nil
+		}
+		n.match[peer] = max(match, m.Index)
+		n.next[peer] = max(next, m.Index+1)
+	} else {
+		n.next[peer] = max(match+1, min(next, m.Index+1))
+	}
+	moved := n.next[peer] != next || n.match[peer] != match
+	if !moved || n.next[peer] > n.lastIndex() {
+		return nil
+	}
+	return []Message{n.appendTo(peer)}
 }
 
 func (n *Node) lastIndex() uint64 {

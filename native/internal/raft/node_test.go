@@ -14,6 +14,7 @@ var ids = []string{"n1", "n2", "n3", "n4", "n5"}
 const (
 	heartbeatTicks = 2
 	electionTicks  = 10
+	maxEntries     = 3
 )
 
 func peersOf(id string) []string {
@@ -26,6 +27,7 @@ func configFor(id string, seed uint64) Config {
 		Peers:          peersOf(id),
 		HeartbeatTicks: heartbeatTicks,
 		ElectionTicks:  electionTicks,
+		MaxEntries:     maxEntries,
 		Rand:           rand.New(rand.NewPCG(seed, 0)),
 	}
 }
@@ -182,6 +184,7 @@ func TestABadConfigIsRejected(t *testing.T) {
 		{"compañero repetido", func(c *Config) { c.Peers = append(c.Peers, c.Peers[0]) }, "repetido"},
 		{"latido de 0 ticks", func(c *Config) { c.HeartbeatTicks = 0 }, "HeartbeatTicks"},
 		{"plazo igual al latido", func(c *Config) { c.ElectionTicks = c.HeartbeatTicks }, "ElectionTicks"},
+		{"lotes de 0 entradas", func(c *Config) { c.MaxEntries = 0 }, "MaxEntries"},
 		{"sin azar", func(c *Config) { c.Rand = nil }, "Rand"},
 	}
 	for _, tc := range cases {
