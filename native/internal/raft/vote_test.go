@@ -43,7 +43,7 @@ func TestAFollowerVotesForTheFirstCandidateOfATerm(t *testing.T) {
 	got := onlyReply(t, n.Step(voteRequest("n2", "n1", 1)))
 
 	want := Message{Type: VoteResponse, From: "n1", To: "n2", Term: 1, Granted: true}
-	if got != want {
+	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Follower, Term: 1}); got != want {
@@ -57,7 +57,7 @@ func TestASecondCandidateOfTheSameTermIsRefused(t *testing.T) {
 
 	got := onlyReply(t, n.Step(voteRequest("n3", "n1", 1)))
 	want := Message{Type: VoteResponse, From: "n1", To: "n3", Term: 1, Granted: false}
-	if got != want {
+	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
 }
@@ -122,7 +122,7 @@ func TestAnOlderVoteRequestIsRefusedWithTheCurrentTerm(t *testing.T) {
 
 	got := onlyReply(t, n.Step(voteRequest("n2", "n1", 2)))
 	want := Message{Type: VoteResponse, From: "n1", To: "n2", Term: 3, Granted: false}
-	if got != want {
+	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
 	if !grantedBy(t, n, voteRequest("n3", "n1", 3)) {
@@ -136,7 +136,7 @@ func TestAnOlderHeartbeatIsAnsweredWithTheCurrentTerm(t *testing.T) {
 
 	got := onlyReply(t, n.Step(Message{Type: AppendRequest, From: "n2", To: "n1", Term: 2}))
 	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 3}
-	if got != want {
+	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Follower, Term: 3}); got != want {

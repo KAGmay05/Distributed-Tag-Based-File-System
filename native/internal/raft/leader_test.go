@@ -2,7 +2,6 @@ package raft
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 )
 
@@ -44,7 +43,7 @@ func TestACandidateLeadsWithThreeVotesAndSendsHeartbeatsAtOnce(t *testing.T) {
 	}
 
 	replies := n.Step(voteFor("n3", "n1", 1))
-	if want := heartbeatsFrom("n1", 1); !slices.Equal(replies, want) {
+	if want := heartbeatsFrom("n1", 1); !sameMessages(replies, want) {
 		t.Fatalf("al ganar envió %+v, quería %+v", replies, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Leader, Term: 1, Leader: "n1"}); got != want {
@@ -113,7 +112,7 @@ func TestALeaderSendsAHeartbeatEveryTwoTicksAndNeverCampaigns(t *testing.T) {
 		if tick%heartbeatTicks == 0 {
 			want = heartbeatsFrom("n1", 1)
 		}
-		if !slices.Equal(got, want) {
+		if !sameMessages(got, want) {
 			t.Fatalf("tick %d: envió %+v, quería %+v", tick, got, want)
 		}
 	}
@@ -158,7 +157,7 @@ func TestACandidateThatHearsTheLeaderOfItsTermFollowsIt(t *testing.T) {
 
 	got := onlyReply(t, n.Step(heartbeat("n2", "n1", 1)))
 	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 1}
-	if got != want {
+	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Follower, Term: 1, Leader: "n2"}); got != want {
@@ -174,7 +173,7 @@ func TestAFollowerFollowsTheLeaderOfAHigherTerm(t *testing.T) {
 
 	got := onlyReply(t, n.Step(heartbeat("n2", "n1", 2)))
 	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 2}
-	if got != want {
+	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Follower, Term: 2, Leader: "n2"}); got != want {

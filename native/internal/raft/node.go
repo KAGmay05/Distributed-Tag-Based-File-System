@@ -1,10 +1,16 @@
 package raft
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
+)
+
+var (
+	ErrNotLeader    = errors.New("este nodo no es el líder")
+	ErrEmptyCommand = errors.New("el comando está vacío")
 )
 
 type Role int
@@ -79,6 +85,7 @@ type Node struct {
 	votes    map[string]bool
 	elapsed  int
 	timeout  int
+	log      []Entry
 }
 
 func NewNode(config Config) (*Node, error) {
@@ -108,6 +115,18 @@ func (n *Node) Tick() []Message {
 		return nil
 	}
 	return n.campaign()
+}
+
+func (n *Node) Propose(command []byte) (Entry, []Message, error) {
+	if len(command) == 0 {
+		return Entry{}, nil, ErrEmptyCommand
+	}
+	if n.role != Leader {
+		return Entry{}, nil, ErrNotLeader
+	}
+	entry := Entry{Index: n.lastIndex() + 1, Term: n.term, Command: command}
+	n.log = append(n.log, Entry{Index: entry.Index, Term: entry.Term, Command: bytes.Clone(command)})
+	return entry, nil, nil
 }
 
 func (n *Node) Step(m Message) []Message {
@@ -190,6 +209,25 @@ func (n *Node) becomeLeader() []Message {
 	n.leader = n.config.ID
 	n.elapsed = 0
 	return n.broadcast(AppendRequest)
+}
+
+func (n *Node) lastIndex() uint64 {
+	return uint64(len(n.log))
+}
+
+func (n *Node) lastTerm() uint64 {
+	term, _ := n.termAt(n.lastIndex())
+	return term
+}
+
+func (n *Node) termAt(index uint64) (uint64, bool) {
+	if index == 0 {
+		return 0, true
+	}
+	if index > n.lastIndex() {
+		return 0, false
+	}
+	return n.log[index-1].Term, true
 }
 
 func (n *Node) majority() int {

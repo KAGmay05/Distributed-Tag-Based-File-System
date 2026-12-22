@@ -1,6 +1,8 @@
 package raft
 
 import (
+	"bytes"
+	"encoding/json"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -48,6 +50,16 @@ func ticksUntilMessages(t *testing.T, n *Node) (int, []Message) {
 	return 0, nil
 }
 
+func sameMessage(a, b Message) bool {
+	x, errX := json.Marshal(a)
+	y, errY := json.Marshal(b)
+	return errX == nil && errY == nil && bytes.Equal(x, y)
+}
+
+func sameMessages(a, b []Message) bool {
+	return slices.EqualFunc(a, b, sameMessage)
+}
+
 func TestANewNodeIsAFollowerInTermZeroWithoutLeader(t *testing.T) {
 	got := newNode(t, "n1", 1).Status()
 	want := Status{ID: "n1", Role: Follower, Term: 0, Leader: ""}
@@ -67,7 +79,7 @@ func TestWithoutHeartbeatsAFollowerBecomesACandidateAndAsksEveryPeerForItsVote(t
 	for _, peer := range peersOf("n3") {
 		want = append(want, Message{Type: VoteRequest, From: "n3", To: peer, Term: 1})
 	}
-	if !slices.Equal(messages, want) {
+	if !sameMessages(messages, want) {
 		t.Fatalf("mensajes = %+v, quería %+v", messages, want)
 	}
 }
