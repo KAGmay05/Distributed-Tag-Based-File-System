@@ -1,0 +1,4 @@
+# Los scripts de shell se ejecutan en Linux, dentro de los contenedores, y
+# allí un fin de línea de Windows (CRLF) los rompe. Siempre LF, también al
+# sacarlos en Windows.
+*.sh text eol=lf

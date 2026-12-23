@@ -1,0 +1,67 @@
+#!/bin/sh
+# Arranca los procesos de un nodo dentro de su contenedor: store, meta y gateway.
+#
+# Se configura con variables de entorno:
+#   NODE_NAME   nombre del nodo, por ejemplo node1 (obligatoria)
+#   STORES      stores de todos los nodos: node1=http://node1:8101,... (obligatoria)
+#   RUN_META    1 para arrancar meta en este nodo (por defecto 0)
+#   META_URL    dónde está meta (por defecto, el de este nodo)
+#   COPIES      copias de cada contenido (por defecto 3)
+#   USERS_FILE  archivo de usuarios (por defecto /etc/tagfs/users.json)
+#
+# Mientras Raft no replique meta, solo un nodo lo arranca y los demás lo usan
+# por la red. Con Raft, cada nodo tendrá RUN_META=1 y su META_URL local.
+set -eu
+
+: "${NODE_NAME:?falta NODE_NAME}"
+: "${STORES:?falta STORES}"
+RUN_META="${RUN_META:-0}"
+META_URL="${META_URL:-http://localhost:8102}"
+COPIES="${COPIES:-3}"
+USERS_FILE="${USERS_FILE:-/etc/tagfs/users.json}"
+
+pids=""
+
+start() {
+	"$@" &
+	pids="$pids $!"
+}
+
+stop_all() {
+	for pid in $pids; do
+		kill "$pid" 2>/dev/null || true
+	done
+	wait || true
+}
+
+# alive dice si un proceso sigue funcionando. Un proceso que terminó pero
+# del que nadie ha recogido el resultado sigue existiendo como "zombi" (Z):
+# eso también cuenta como apagado.
+alive() {
+	state=$(cut -d' ' -f3 "/proc/$1/stat" 2>/dev/null) || return 1
+	[ "$state" != Z ]
+}
+
+# docker stop manda SIGTERM: se apagan los procesos con orden y se sale.
+trap 'stop_all; exit 0' TERM INT
+
+echo "nodo $NODE_NAME arrancando (meta aquí: $RUN_META, meta en: $META_URL)" >&2
+start store -addr :8101 -data /data/store
+if [ "$RUN_META" = 1 ]; then
+	start meta -addr :8102
+fi
+start gateway -addr :8100 -meta "$META_URL" -stores "$STORES" -copies "$COPIES" -users "$USERS_FILE"
+
+# Si un proceso se apaga, se apaga el nodo entero. Un nodo a medias (por
+# ejemplo, con gateway pero sin store) sería un fallo raro que el resto del
+# sistema no espera; así Docker lo muestra como caído.
+while :; do
+	for pid in $pids; do
+		if ! alive "$pid"; then
+			echo "un proceso del nodo $NODE_NAME se detuvo: se apaga el nodo" >&2
+			stop_all
+			exit 1
+		fi
+	done
+	sleep 1
+done
