@@ -1,4 +1,5 @@
-"""El cluster de 5 nodos en Docker (native/deploy) aguanta caídas, congelaciones y aislamientos.
+"""El cluster de 5 nodos en Docker (native/deploy) aguanta caídas, congelaciones y aislamientos,
+y repone solo las copias que faltan (A7).
 
 Estas pruebas encienden los 5 contenedores, provocan los fallos con el script
 deploy/scripts/fault y usan tagfs como lo usaría una persona. Tardan unos
@@ -123,14 +124,15 @@ def cluster():
 @pytest.fixture
 def tagfs(cluster, programs, tmp_path):
     """tagfs con un usuario nuevo en cada prueba: para él, el sistema empieza vacío."""
-    client = Tagfs(programs / "tagfs", f"test{30 + _next_user():02d}", tmp_path)
+    client = Tagfs(programs / "tagfs", f"test{_next_user():02d}", tmp_path)
     _wait_until_ready(client)
     yield client
     # Pase lo que pase en la prueba, los nodos vuelven a la normalidad.
     fault("restore")
 
 
-_users = iter(range(1, 11))  # test31 a test40: las pruebas de tests/native usan los primeros
+# El cluster es un sistema aparte del de las demás pruebas: puede usar los 40.
+_users = iter(range(1, 41))
 
 
 def _next_user() -> int:
@@ -269,3 +271,66 @@ def test_restore_puts_every_node_back(tagfs):
     for node in NODES:
         line = next(line for line in status.splitlines() if line.startswith(node))
         assert "running" in line and "no" not in line.split()[2:], f"{node} no volvió: {line}"
+
+
+# --- Reparación (A7) -----------------------------------------------------
+#
+# Cada nodo repara cada 10 s (REPAIR_EVERY en docker-compose.yml), y la primera
+# ronda es 10 s después de arrancar. Se espera hasta REPAIR_TIMEOUT a que la
+# reparación termine: dos rondas y algo de margen.
+
+REPAIR_TIMEOUT = 60
+
+
+def _wait_for(condition, what):
+    deadline = time.monotonic() + REPAIR_TIMEOUT
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"tras {REPAIR_TIMEOUT} s, {what}")
+        time.sleep(1)
+
+
+def _live_holders(content: bytes, dead: str) -> list[str]:
+    return [node for node in holders(content) if node != dead]
+
+
+def test_after_a_node_dies_its_contents_get_back_to_three_copies(tagfs):
+    content = _content()
+    file_id = tagfs.put("a.txt", content)
+    dead = next(node for node in holders(content) if node != "node1")
+
+    fault("kill", dead)
+
+    _wait_for(lambda: len(_live_holders(content, dead)) == COPIES,
+              f"el contenido sigue en {_live_holders(content, dead)}, sin sus 3 copias vivas")
+    tagfs("get", file_id, "-o", "copia.txt")
+    assert (tagfs._workdir / "copia.txt").read_bytes() == content
+    logs = "".join(_docker("logs", node, check=False).stderr for node in NODES if node != dead)
+    assert "copia reparada" in logs
+
+
+def test_a_node_whose_disk_was_wiped_gets_its_copies_back(tagfs):
+    content = _content()
+    tagfs.put("a.txt", content)
+    wiped = next(node for node in holders(content) if node != "node1")
+
+    # Como si el disco se hubiera estropeado: el nodo sigue vivo, pero vacío.
+    _docker("exec", wiped, "sh", "-c", "rm -f /data/store/*")
+    assert wiped not in holders(content)
+
+    _wait_for(lambda: wiped in holders(content), f"{wiped} no recuperó su copia")
+    assert len(holders(content)) == COPIES
+
+
+def test_when_the_dead_node_comes_back_there_is_one_extra_copy(tagfs):
+    content = _content()
+    tagfs.put("a.txt", content)
+    dead = next(node for node in holders(content) if node != "node1")
+    fault("kill", dead)
+    _wait_for(lambda: len(_live_holders(content, dead)) == COPIES, "no se repusieron las 3 copias")
+
+    fault("restore", dead)
+
+    # Vuelve con su copia: ahora hay 4. La reparación nunca borra; quitar la que
+    # sobra es trabajo de la limpieza (A8).
+    _wait_for(lambda: len(holders(content)) == COPIES + 1, f"hay {len(holders(content))} copias")

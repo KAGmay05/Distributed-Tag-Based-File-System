@@ -31,6 +31,25 @@ func TestParseStores(t *testing.T) {
 		if _, err := ParseStores(list); err == nil {
 			t.Errorf("aceptó %q", list)
 		}
+		if _, err := ParseStoreClients(list); err == nil {
+			t.Errorf("ParseStoreClients aceptó %q", list)
+		}
+	}
+}
+
+func TestParseStoreClientsGivesTheSameNodesAsParseStores(t *testing.T) {
+	list := "nodo1=http://nodo1:8101,nodo2=http://nodo2:8101,nodo3=http://nodo3:8101"
+
+	clients, err := ParseStoreClients(list)
+	stores, _ := ParseStores(list)
+
+	if err != nil || len(clients) != 3 || len(stores) != 3 {
+		t.Fatalf("clients = %v, %v; stores = %v", clients, err, stores)
+	}
+	for name := range stores {
+		if clients[name] == nil {
+			t.Errorf("ParseStoreClients no tiene %s", name)
+		}
 	}
 }
 

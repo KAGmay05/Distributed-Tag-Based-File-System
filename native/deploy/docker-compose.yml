@@ -37,6 +37,9 @@ x-env: &env
   STORES: node1=http://node1:8101,node2=http://node2:8101,node3=http://node3:8101,node4=http://node4:8101,node5=http://node5:8101
   META_URL: http://node1:8102
   COPIES: "3"
+  # Cada 10 s, cada nodo revisa qué contenidos tienen menos de 3 copias y
+  # repone las que le tocan (A7).
+  REPAIR_EVERY: 10s
 
 services:
   node1:
