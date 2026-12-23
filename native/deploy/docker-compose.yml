@@ -1,0 +1,124 @@
+# Los 5 nodos del sistema, cada uno en su contenedor.
+#
+# Desde la carpeta native/deploy:
+#
+#   docker compose up -d --build     enciende los 5 nodos (y construye la imagen)
+#   docker compose ps                muestra cómo están
+#   docker compose logs -f node3     muestra lo que escribe un nodo
+#   docker compose down              los apaga y los borra (los datos se quedan)
+#   docker compose down -v           igual, y borra también los datos
+#
+# Desde Windows, el gateway de cada nodo está en localhost:81N0:
+#   node1 → localhost:8110, node2 → localhost:8120, ... node5 → localhost:8150
+#
+# Para usar tagfs dentro de la red de los nodos, llamándolos por su nombre:
+#
+#   docker compose run --rm client check
+#
+# Mientras Raft no replique meta, solo node1 lo arranca y los demás lo usan
+# por la red: si node1 cae, el sistema no puede crear ni buscar archivos.
+
+name: tagfs
+
+# Lo que tienen en común los 5 nodos. Cada nodo lo copia con "<<: *node".
+x-node: &node
+  build:
+    context: ..
+  image: tagfs-node
+  networks: [tagfs]
+  # Los volúmenes no van aquí: "<<:" no junta listas, así que cada nodo
+  # pone los suyos (el users.json compartido y su carpeta de datos).
+  # Un nodo que se cae no se vuelve a encender solo: los fallos los
+  # decidimos nosotros, con los scripts de deploy/scripts.
+  restart: "no"
+  stop_grace_period: 10s
+
+x-env: &env
+  STORES: node1=http://node1:8101,node2=http://node2:8101,node3=http://node3:8101,node4=http://node4:8101,node5=http://node5:8101
+  META_URL: http://node1:8102
+  COPIES: "3"
+
+services:
+  node1:
+    <<: *node
+    container_name: node1
+    hostname: node1
+    environment:
+      <<: *env
+      NODE_NAME: node1
+      RUN_META: "1"
+    ports: ["8110:8100"]
+    volumes:
+      - ../../tests/native/users.json:/etc/tagfs/users.json:ro
+      - node1-data:/data
+
+  node2:
+    <<: *node
+    container_name: node2
+    hostname: node2
+    environment:
+      <<: *env
+      NODE_NAME: node2
+    ports: ["8120:8100"]
+    volumes:
+      - ../../tests/native/users.json:/etc/tagfs/users.json:ro
+      - node2-data:/data
+
+  node3:
+    <<: *node
+    container_name: node3
+    hostname: node3
+    environment:
+      <<: *env
+      NODE_NAME: node3
+    ports: ["8130:8100"]
+    volumes:
+      - ../../tests/native/users.json:/etc/tagfs/users.json:ro
+      - node3-data:/data
+
+  node4:
+    <<: *node
+    container_name: node4
+    hostname: node4
+    environment:
+      <<: *env
+      NODE_NAME: node4
+    ports: ["8140:8100"]
+    volumes:
+      - ../../tests/native/users.json:/etc/tagfs/users.json:ro
+      - node4-data:/data
+
+  node5:
+    <<: *node
+    container_name: node5
+    hostname: node5
+    environment:
+      <<: *env
+      NODE_NAME: node5
+    ports: ["8150:8100"]
+    volumes:
+      - ../../tests/native/users.json:/etc/tagfs/users.json:ro
+      - node5-data:/data
+
+  # tagfs dentro de la red de los nodos. No se enciende con "up": se usa con
+  # "docker compose run --rm client <comando>".
+  client:
+    image: tagfs-node
+    profiles: [tools]
+    networks: [tagfs]
+    entrypoint: ["tagfs"]
+    environment:
+      TAGFS_GATEWAYS: node1:8100,node2:8100,node3:8100,node4:8100,node5:8100
+      TAGFS_USER: ${TAGFS_USER:-test01}
+      TAGFS_PASSWORD: ${TAGFS_PASSWORD:-test}
+
+networks:
+  tagfs:
+    name: tagfs
+
+volumes:
+  node1-data:
+  node2-data:
+  node3-data:
+  node4-data:
+  node5-data:
