@@ -106,6 +106,27 @@ func (s *Store) Has(hash string) (bool, error) {
 	}
 }
 
+// List devuelve, ordenados, los hashes de todos los contenidos guardados.
+//
+// Solo mira los nombres de los archivos: no lee los bytes, porque con muchos
+// contenidos sería muy lento. Una copia dañada aparece en la lista; se
+// descubre al leerla, porque Get siempre comprueba el hash.
+//
+// No incluye los archivos a medio escribir ni nada cuyo nombre no sea un hash.
+func (s *Store) List() ([]string, error) {
+	entries, err := os.ReadDir(s.dir) // ReadDir ya los da ordenados por nombre
+	if err != nil {
+		return nil, err
+	}
+	hashes := []string{}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && checkHash(entry.Name()) == nil {
+			hashes = append(hashes, entry.Name())
+		}
+	}
+	return hashes, nil
+}
+
 // writeTemp escribe en un temporal y lo renombra al final, así el archivo
 // definitivo nunca existe a medias.
 func (s *Store) writeTemp(hash string, data []byte) (err error) {

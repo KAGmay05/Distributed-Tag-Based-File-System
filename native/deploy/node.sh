@@ -7,6 +7,8 @@
 #   RUN_META    1 para arrancar meta en este nodo (por defecto 0)
 #   META_URL    dónde está meta (por defecto, el de este nodo)
 #   COPIES      copias de cada contenido (por defecto 3)
+#   REPAIR_EVERY  cada cuánto reponer las copias que faltan, por ejemplo 10s
+#                 (por defecto 0: no repara)
 #   USERS_FILE  archivo de usuarios (por defecto /etc/tagfs/users.json)
 #
 # Mientras Raft no replique meta, solo un nodo lo arranca y los demás lo usan
@@ -19,6 +21,7 @@ RUN_META="${RUN_META:-0}"
 META_URL="${META_URL:-http://localhost:8102}"
 COPIES="${COPIES:-3}"
 USERS_FILE="${USERS_FILE:-/etc/tagfs/users.json}"
+REPAIR_EVERY="${REPAIR_EVERY:-0}"
 
 pids=""
 
@@ -50,7 +53,8 @@ start store -addr :8101 -data /data/store
 if [ "$RUN_META" = 1 ]; then
 	start meta -addr :8102
 fi
-start gateway -addr :8100 -meta "$META_URL" -stores "$STORES" -copies "$COPIES" -users "$USERS_FILE"
+start gateway -addr :8100 -meta "$META_URL" -stores "$STORES" -copies "$COPIES" -users "$USERS_FILE" \
+	-node "$NODE_NAME" -repair-every "$REPAIR_EVERY"
 
 # Si un proceso se apaga, se apaga el nodo entero. Un nodo a medias (por
 # ejemplo, con gateway pero sin store) sería un fallo raro que el resto del
