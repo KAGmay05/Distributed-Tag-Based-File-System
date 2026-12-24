@@ -64,6 +64,14 @@ func (c *Client) List(ctx context.Context) ([]string, error) {
 	return resp.Hashes, nil
 }
 
+// Delete borra un contenido del store y dice si estaba. Borrar lo que no está
+// no es un error.
+func (c *Client) Delete(ctx context.Context, hash string) (bool, error) {
+	var resp api.ContentDeleteResponse
+	err := c.call(ctx, api.PathStoreDelete, api.ContentRequest{Hash: hash}, &resp)
+	return resp.Deleted, err
+}
+
 func (c *Client) call(ctx context.Context, path string, req, resp any) error {
 	return httpjson.Call(ctx, c.httpClient, c.baseURL+path, api.StorageUnavailable, req, resp)
 }

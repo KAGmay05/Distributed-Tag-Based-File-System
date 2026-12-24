@@ -133,18 +133,29 @@ func (r *Repairer) Run(ctx context.Context) Report {
 	return report
 }
 
-// listAll pide la lista a todos los stores a la vez. Los que no contestan a
-// tiempo no aparecen en el resultado: para la reparación, no están vivos.
 func (r *Repairer) listAll(ctx context.Context) map[string][]string {
+	return ListAll(ctx, r.stores, r.listTimeout)
+}
+
+// Lister es un store al que se le puede pedir su lista.
+type Lister interface {
+	List(ctx context.Context) ([]string, error)
+}
+
+// ListAll pide la lista a todos los stores a la vez y espera a que contesten
+// todos, o a que pase timeout. Los que no contestan a tiempo no aparecen en el
+// resultado: se dan por muertos en esta ronda. La usan la reparación y la
+// limpieza.
+func ListAll[S Lister](ctx context.Context, stores map[string]S, timeout time.Duration) map[string][]string {
 	type answer struct {
 		node   string
 		hashes []string
 		err    error
 	}
-	answers := make(chan answer, len(r.stores))
-	for node, s := range r.stores {
+	answers := make(chan answer, len(stores))
+	for node, s := range stores {
 		go func() {
-			ctx, cancel := context.WithTimeout(ctx, r.listTimeout)
+			ctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			hashes, err := s.List(ctx)
 			answers <- answer{node, hashes, err}
@@ -152,10 +163,10 @@ func (r *Repairer) listAll(ctx context.Context) map[string][]string {
 	}
 
 	holdings := map[string][]string{}
-	for range r.stores {
+	for range stores {
 		a := <-answers
 		if a.err != nil {
-			slog.Warn("un store no contestó a la reparación", "node", a.node, "error", a.err)
+			slog.Warn("un store no contestó a list", "node", a.node, "error", a.err)
 			continue
 		}
 		holdings[a.node] = a.hashes
