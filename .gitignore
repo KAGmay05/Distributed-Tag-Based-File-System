@@ -3,3 +3,6 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.egg-info/
+
+# Logs que guardan las pruebas del cluster en Docker al terminar.
+native/deploy/cluster-test.log

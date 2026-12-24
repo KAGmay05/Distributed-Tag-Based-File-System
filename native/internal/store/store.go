@@ -31,7 +31,7 @@ type Store struct {
 }
 
 // Open crea la carpeta si hace falta y borra lo que un proceso anterior
-// dejó a medio escribir.
+// dejÃ³ a medio escribir.
 func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -49,8 +49,8 @@ func Hash(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Put devuelve nil solo cuando los bytes ya están en el disco.
-// Repetirlo no cambia nada; si la copia guardada estaba dañada, la repara.
+// Put devuelve nil solo cuando los bytes ya estÃ¡n en el disco.
+// Repetirlo no cambia nada; si la copia guardada estaba daÃ±ada, la repara.
 func (s *Store) Put(hash string, data []byte) error {
 	if err := checkHash(hash); err != nil {
 		return err
@@ -75,7 +75,7 @@ func (s *Store) Put(hash string, data []byte) error {
 	return syncDir(s.dir)
 }
 
-// Get nunca entrega una copia dañada: antes comprueba el hash.
+// Get nunca entrega una copia daÃ±ada: antes comprueba el hash.
 func (s *Store) Get(hash string) ([]byte, error) {
 	if err := checkHash(hash); err != nil {
 		return nil, err
@@ -93,7 +93,7 @@ func (s *Store) Get(hash string) ([]byte, error) {
 	return data, nil
 }
 
-// Has dice si hay una copia sana. Una copia dañada cuenta como que no.
+// Has dice si hay una copia sana. Una copia daÃ±ada cuenta como que no.
 func (s *Store) Has(hash string) (bool, error) {
 	_, err := s.Get(hash)
 	switch {
@@ -109,7 +109,7 @@ func (s *Store) Has(hash string) (bool, error) {
 // List devuelve, ordenados, los hashes de todos los contenidos guardados.
 //
 // Solo mira los nombres de los archivos: no lee los bytes, porque con muchos
-// contenidos sería muy lento. Una copia dañada aparece en la lista; se
+// contenidos serÃ­a muy lento. Una copia daÃ±ada aparece en la lista; se
 // descubre al leerla, porque Get siempre comprueba el hash.
 //
 // No incluye los archivos a medio escribir ni nada cuyo nombre no sea un hash.
@@ -127,7 +127,41 @@ func (s *Store) List() ([]string, error) {
 	return hashes, nil
 }
 
-// writeTemp escribe en un temporal y lo renombra al final, así el archivo
+// Delete borra un contenido y dice si estaba. Si no estaba devuelve false y
+// nil: repetirlo no cambia nada, igual que Put.
+//
+// No decide si se debe borrar: eso lo hace la limpieza antes de llamarlo.
+// Solo borra archivos normales con nombre de hash, nunca un temporal ni una
+// carpeta.
+func (s *Store) Delete(hash string) (bool, error) {
+	if err := checkHash(hash); err != nil {
+		return false, err
+	}
+
+	// El mismo candado que Put: un borrado no se mete en medio de una escritura.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	info, err := os.Lstat(s.path(hash))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil // no es un contenido (List tampoco lo muestra)
+	}
+	if err := os.Remove(s.path(hash)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, syncDir(s.dir)
+}
+
+// writeTemp escribe en un temporal y lo renombra al final, asÃ­ el archivo
 // definitivo nunca existe a medias.
 func (s *Store) writeTemp(hash string, data []byte) (err error) {
 	tmp, err := os.CreateTemp(s.dir, tempPrefix+"*")

@@ -9,6 +9,10 @@
 //
 // Con -node node1 -repair-every 10s, cada 10 segundos revisa qué contenidos
 // tienen menos copias de las que deberían y repone las que le tocan a node1.
+//
+// Con -node node1 -cleanup-every 15s, cada 15 segundos borra lo que sobra y le
+// toca a node1: los contenidos que ya no usa nadie (cuando llevan -orphan-grace
+// sin usarse) y las copias de más.
 package main
 
 import (
@@ -19,12 +23,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"tagfs/internal/auth"
+	"tagfs/internal/cleanup"
 	"tagfs/internal/gateway"
 	"tagfs/internal/httpjson"
 	"tagfs/internal/meta"
 	"tagfs/internal/repair"
+	"tagfs/internal/store"
 )
 
 func main() {
@@ -35,6 +42,8 @@ func main() {
 	usersPath := flag.String("users", "users.json", "archivo de usuarios")
 	node := flag.String("node", "", "nombre de este nodo en -stores; hace falta para reparar")
 	repairEvery := flag.Duration("repair-every", 0, "cada cuánto revisar y reponer las copias que faltan (0: nunca)")
+	cleanupEvery := flag.Duration("cleanup-every", 0, "cada cuánto borrar lo que sobra en los stores (0: nunca)")
+	orphanGrace := flag.Duration("orphan-grace", time.Minute, "cuánto tiene que llevar un contenido sin usarse para borrarlo")
 	flag.Parse()
 
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)).With("process", "gateway"))
@@ -58,7 +67,18 @@ func main() {
 		slog.Error("no hay suficientes stores", "error", err)
 		os.Exit(1)
 	}
-	g := gateway.New(meta.NewClient(*metaURL), replicas, users)
+	metaClient := meta.NewClient(*metaURL)
+	g := gateway.New(metaClient, replicas, users)
+
+	if *cleanupEvery > 0 {
+		cleaner, err := newCleaner(*storeList, metaClient, *copies, *node, *orphanGrace)
+		if err != nil {
+			slog.Error("no se pudo preparar la limpieza", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("limpieza activada", "node", *node, "every", cleanupEvery.String(), "orphan_grace", orphanGrace.String())
+		go cleaner.Loop(ctx, *cleanupEvery)
+	}
 
 	if *repairEvery > 0 {
 		repairer, err := newRepairer(*storeList, *copies, *node)
@@ -81,16 +101,9 @@ func main() {
 // newRepairer prepara la reparación de este nodo: revisa los mismos stores
 // que el gateway y solo hace las copias de las que este nodo es responsable.
 func newRepairer(storeList string, copies int, node string) (*repair.Repairer, error) {
-	if node == "" {
-		return nil, errors.New("hace falta -node para saber qué copias le tocan a este nodo")
-	}
-	clients, err := gateway.ParseStoreClients(storeList)
+	stores, err := storesFor[repair.Store](storeList, node)
 	if err != nil {
 		return nil, err
-	}
-	stores := make(map[string]repair.Store, len(clients))
-	for name, c := range clients {
-		stores[name] = c
 	}
 	repairer, err := repair.New(stores, copies)
 	if err != nil {
@@ -101,3 +114,54 @@ func newRepairer(storeList string, copies int, node string) (*repair.Repairer, e
 	}
 	return repairer, nil
 }
+
+// newCleaner prepara la limpieza de este nodo: revisa los mismos stores que el
+// gateway, pregunta al mismo meta y solo hace los borrados de los que este
+// nodo es responsable.
+func newCleaner(storeList string, m cleanup.Meta, copies int, node string, orphanGrace time.Duration) (*cleanup.Cleaner, error) {
+	if orphanGrace <= 0 {
+		return nil, errors.New("-orphan-grace debe ser mayor que 0: sin margen se podría borrar un put a medias")
+	}
+	stores, err := storesFor[cleanup.Store](storeList, node)
+	if err != nil {
+		return nil, err
+	}
+	cleaner, err := cleanup.New(stores, m, copies)
+	if err != nil {
+		return nil, err
+	}
+	if err := cleaner.SetNode(node); err != nil {
+		return nil, err
+	}
+	cleaner.SetOrphanGrace(orphanGrace)
+	return cleaner, nil
+}
+
+// storesFor da un cliente por cada store de -stores, con el tipo que pide la
+// reparación o la limpieza. Las dos necesitan -node para saber qué les toca.
+func storesFor[S any](storeList, node string) (map[string]S, error) {
+	if node == "" {
+		return nil, errors.New("hace falta -node para saber qué le toca a este nodo")
+	}
+	clients, err := gateway.ParseStoreClients(storeList)
+	if err != nil {
+		return nil, err
+	}
+	stores := make(map[string]S, len(clients))
+	for name, c := range clients {
+		s, ok := any(c).(S)
+		if !ok {
+			return nil, errors.New("el cliente del store no tiene las operaciones necesarias")
+		}
+		stores[name] = s
+	}
+	return stores, nil
+}
+
+// Comprobación al compilar: los clientes de store y de meta tienen lo que
+// necesitan la reparación y la limpieza.
+var (
+	_ repair.Store  = (*store.Client)(nil)
+	_ cleanup.Store = (*store.Client)(nil)
+	_ cleanup.Meta  = (*meta.Client)(nil)
+)

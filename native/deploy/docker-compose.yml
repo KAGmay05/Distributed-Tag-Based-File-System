@@ -40,6 +40,10 @@ x-env: &env
   # Cada 10 s, cada nodo revisa qué contenidos tienen menos de 3 copias y
   # repone las que le tocan (A7).
   REPAIR_EVERY: 10s
+  # Cada 15 s, cada nodo borra lo que sobra y le toca (A8): las copias de más,
+  # y los contenidos que no usa nadie desde hace al menos ORPHAN_GRACE.
+  CLEANUP_EVERY: 15s
+  ORPHAN_GRACE: 30s
 
 services:
   node1:
