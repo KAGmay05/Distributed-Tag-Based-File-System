@@ -19,8 +19,16 @@ func Handler(s *Store) http.Handler {
 	mux.HandleFunc("POST "+api.PathStorePut, s.handlePut)
 	mux.HandleFunc("POST "+api.PathStoreGet, s.handleGet)
 	mux.HandleFunc("POST "+api.PathStoreHas, s.handleHas)
+	mux.HandleFunc("POST "+api.PathStoreList, s.handleList)
+	mux.HandleFunc("POST "+api.PathStoreDelete, s.handleDelete)
 	return mux
 }
+
+// La petición de delete solo lleva un hash.
+const maxDeleteBodyBytes = 1 << 10
+
+// La petición de list no lleva nada: un cuerpo grande es un error del cliente.
+const maxListBodyBytes = 1 << 10
 
 func (s *Store) handlePut(w http.ResponseWriter, r *http.Request) {
 	var req api.ContentPutRequest
@@ -58,6 +66,35 @@ func (s *Store) handleHas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpjson.Write(w, http.StatusOK, api.ContentHasResponse{Healthy: healthy})
+}
+
+func (s *Store) handleList(w http.ResponseWriter, r *http.Request) {
+	var req struct{}
+	if !httpjson.Read(w, r, &req, maxListBodyBytes) {
+		return
+	}
+	hashes, err := s.List()
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, api.ContentListResponse{Hashes: hashes})
+}
+
+func (s *Store) handleDelete(w http.ResponseWriter, r *http.Request) {
+	var req api.ContentRequest
+	if !httpjson.Read(w, r, &req, maxDeleteBodyBytes) {
+		return
+	}
+	deleted, err := s.Delete(req.Hash)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if deleted {
+		slog.Info("contenido borrado", "hash", req.Hash)
+	}
+	httpjson.Write(w, http.StatusOK, api.ContentDeleteResponse{Deleted: deleted})
 }
 
 // writeStoreError traduce los errores del almacén a los del contrato.

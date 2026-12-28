@@ -52,6 +52,26 @@ func (c *Client) Has(ctx context.Context, hash string) (bool, error) {
 	return resp.Healthy, err
 }
 
+// List devuelve los hashes de todo lo que guarda el store, ordenados.
+func (c *Client) List(ctx context.Context) ([]string, error) {
+	var resp api.ContentListResponse
+	if err := c.call(ctx, api.PathStoreList, struct{}{}, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Hashes == nil {
+		resp.Hashes = []string{} // un store vacío puede mandar null
+	}
+	return resp.Hashes, nil
+}
+
+// Delete borra un contenido del store y dice si estaba. Borrar lo que no está
+// no es un error.
+func (c *Client) Delete(ctx context.Context, hash string) (bool, error) {
+	var resp api.ContentDeleteResponse
+	err := c.call(ctx, api.PathStoreDelete, api.ContentRequest{Hash: hash}, &resp)
+	return resp.Deleted, err
+}
+
 func (c *Client) call(ctx context.Context, path string, req, resp any) error {
 	return httpjson.Call(ctx, c.httpClient, c.baseURL+path, api.StorageUnavailable, req, resp)
 }

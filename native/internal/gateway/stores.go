@@ -14,7 +14,22 @@ import (
 // Todos los gateways deben usar los mismos nombres, porque el anillo reparte los
 // contenidos según el nombre de cada nodo. La dirección sí puede cambiar.
 func ParseStores(list string) (map[string]contentStore, error) {
-	stores := map[string]contentStore{}
+	clients, err := ParseStoreClients(list)
+	if err != nil {
+		return nil, err
+	}
+	stores := make(map[string]contentStore, len(clients))
+	for name, c := range clients {
+		stores[name] = c
+	}
+	return stores, nil
+}
+
+// ParseStoreClients lee la misma lista que ParseStores, pero devuelve los
+// clientes con todas sus operaciones. La reparación los usa porque, además de
+// leer y guardar, necesita pedir a cada store la lista de lo que tiene.
+func ParseStoreClients(list string) (map[string]*store.Client, error) {
+	stores := map[string]*store.Client{}
 	for _, entry := range strings.Split(list, ",") {
 		name, address, found := strings.Cut(strings.TrimSpace(entry), "=")
 		if !found || name == "" {
