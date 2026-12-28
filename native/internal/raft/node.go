@@ -1,10 +1,16 @@
 package raft
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
+)
+
+var (
+	ErrNotLeader    = errors.New("este nodo no es el líder")
+	ErrEmptyCommand = errors.New("el comando está vacío")
 )
 
 type Role int
@@ -32,6 +38,7 @@ type Config struct {
 	Peers          []string
 	HeartbeatTicks int
 	ElectionTicks  int
+	MaxEntries     int
 	Rand           *rand.Rand
 }
 
@@ -57,6 +64,9 @@ func (c Config) validate() error {
 	if c.ElectionTicks <= c.HeartbeatTicks {
 		return fmt.Errorf("ElectionTicks (%d) tiene que ser mayor que HeartbeatTicks (%d)", c.ElectionTicks, c.HeartbeatTicks)
 	}
+	if c.MaxEntries < 1 {
+		return fmt.Errorf("MaxEntries es %d y tiene que ser al menos 1", c.MaxEntries)
+	}
 	if c.Rand == nil {
 		return errors.New("falta Rand")
 	}
@@ -79,6 +89,11 @@ type Node struct {
 	votes    map[string]bool
 	elapsed  int
 	timeout  int
+	log      []Entry
+	next     map[string]uint64
+	match    map[string]uint64
+	commit   uint64
+	applied  uint64
 }
 
 func NewNode(config Config) (*Node, error) {
@@ -102,12 +117,34 @@ func (n *Node) Tick() []Message {
 			return nil
 		}
 		n.elapsed = 0
-		return n.broadcast(AppendRequest)
+		return n.replicate()
 	}
 	if n.elapsed < n.timeout {
 		return nil
 	}
 	return n.campaign()
+}
+
+func (n *Node) Propose(command []byte) (Entry, []Message, error) {
+	if len(command) == 0 {
+		return Entry{}, nil, ErrEmptyCommand
+	}
+	if n.role != Leader {
+		return Entry{}, nil, ErrNotLeader
+	}
+	entry := Entry{Index: n.lastIndex() + 1, Term: n.term, Command: command}
+	n.log = append(n.log, Entry{Index: entry.Index, Term: entry.Term, Command: bytes.Clone(command)})
+	n.advanceCommit()
+	return entry, n.replicate(), nil
+}
+
+func (n *Node) Committed() []Entry {
+	if n.applied >= n.commit {
+		return nil
+	}
+	entries := slices.Clone(n.log[n.applied:n.commit])
+	n.applied = n.commit
+	return entries
 }
 
 func (n *Node) Step(m Message) []Message {
@@ -125,10 +162,15 @@ func (n *Node) Step(m Message) []Message {
 			return n.countVote(m.From)
 		}
 	case AppendRequest:
-		if m.Term == n.term {
-			n.follow(m.From)
+		if m.Term < n.term {
+			return []Message{n.reply(m, AppendResponse, false)}
 		}
-		return []Message{n.reply(m, AppendResponse, false)}
+		n.follow(m.From)
+		return []Message{n.appendEntries(m)}
+	case AppendResponse:
+		if n.role == Leader && m.Term == n.term {
+			return n.progress(m)
+		}
 	}
 	return nil
 }
@@ -139,16 +181,66 @@ func (n *Node) accepts(m Message) bool {
 	default:
 		return false
 	}
-	return m.Term > 0 && m.To == n.config.ID && slices.Contains(n.config.Peers, m.From)
+	return m.Term > 0 && m.To == n.config.ID && slices.Contains(n.config.Peers, m.From) && wellFormed(m)
+}
+
+func wellFormed(m Message) bool {
+	switch m.Type {
+	case VoteRequest:
+		return m.LogTerm < m.Term && (m.Index == 0) == (m.LogTerm == 0)
+	case AppendRequest:
+		return wellFormedAppend(m)
+	}
+	return true
+}
+
+func wellFormedAppend(m Message) bool {
+	if m.LogTerm > m.Term || (m.Index == 0 && m.LogTerm != 0) {
+		return false
+	}
+	previous := m.LogTerm
+	for i, e := range m.Entries {
+		if e.Index != m.Index+1+uint64(i) || e.Term == 0 || e.Term < previous || e.Term > m.Term {
+			return false
+		}
+		previous = e.Term
+	}
+	return true
+}
+
+func (n *Node) appendEntries(m Message) Message {
+	if term, ok := n.termAt(m.Index); !ok || term != m.LogTerm {
+		return n.answerAppend(m, false, min(m.Index-1, n.lastIndex()))
+	}
+	for i, e := range m.Entries {
+		if term, ok := n.termAt(e.Index); !ok || term != e.Term {
+			n.log = append(n.log[:e.Index-1], m.Entries[i:]...)
+			break
+		}
+	}
+	verified := m.Index + uint64(len(m.Entries))
+	n.commit = max(n.commit, min(m.Commit, verified))
+	return n.answerAppend(m, true, verified)
+}
+
+func (n *Node) answerAppend(m Message, granted bool, index uint64) Message {
+	answer := n.reply(m, AppendResponse, granted)
+	answer.Index = index
+	return answer
 }
 
 func (n *Node) answerVote(m Message) Message {
-	granted := m.Term == n.term && (n.votedFor == "" || n.votedFor == m.From)
+	granted := m.Term == n.term && (n.votedFor == "" || n.votedFor == m.From) && n.upToDate(m)
 	if granted {
 		n.votedFor = m.From
 		n.resetTimer()
 	}
 	return n.reply(m, VoteResponse, granted)
+}
+
+func (n *Node) upToDate(m Message) bool {
+	last := n.lastTerm()
+	return m.LogTerm > last || (m.LogTerm == last && m.Index >= n.lastIndex())
 }
 
 func (n *Node) countVote(from string) []Message {
@@ -182,14 +274,95 @@ func (n *Node) campaign() []Message {
 	if len(n.votes) >= n.majority() {
 		return n.becomeLeader()
 	}
-	return n.broadcast(VoteRequest)
+	return n.requestVotes()
 }
 
 func (n *Node) becomeLeader() []Message {
 	n.role = Leader
 	n.leader = n.config.ID
 	n.elapsed = 0
-	return n.broadcast(AppendRequest)
+	n.next = make(map[string]uint64, len(n.config.Peers))
+	n.match = make(map[string]uint64, len(n.config.Peers))
+	for _, peer := range n.config.Peers {
+		n.next[peer] = n.lastIndex() + 1
+	}
+	n.log = append(n.log, Entry{Index: n.lastIndex() + 1, Term: n.term})
+	n.advanceCommit()
+	return n.replicate()
+}
+
+func (n *Node) replicate() []Message {
+	messages := make([]Message, 0, len(n.config.Peers))
+	for _, peer := range n.config.Peers {
+		messages = append(messages, n.appendTo(peer))
+	}
+	return messages
+}
+
+func (n *Node) appendTo(peer string) Message {
+	next := n.next[peer]
+	previous, _ := n.termAt(next - 1)
+	var entries []Entry
+	if end := min(n.lastIndex(), next-1+uint64(n.config.MaxEntries)); end >= next {
+		entries = slices.Clone(n.log[next-1 : end])
+	}
+	return Message{
+		Type: AppendRequest, From: n.config.ID, To: peer, Term: n.term,
+		Index: next - 1, LogTerm: previous, Entries: entries, Commit: n.commit,
+	}
+}
+
+func (n *Node) progress(m Message) []Message {
+	peer := m.From
+	next, match := n.next[peer], n.match[peer]
+	if m.Granted {
+		if m.Index > n.lastIndex() {
+			return nil
+		}
+		n.match[peer] = max(match, m.Index)
+		n.next[peer] = max(next, m.Index+1)
+	} else {
+		n.next[peer] = max(match+1, min(next, m.Index+1))
+	}
+	if n.match[peer] != match {
+		n.advanceCommit()
+	}
+	moved := n.next[peer] != next || n.match[peer] != match
+	if !moved || n.next[peer] > n.lastIndex() {
+		return nil
+	}
+	return []Message{n.appendTo(peer)}
+}
+
+func (n *Node) advanceCommit() {
+	matches := []uint64{n.lastIndex()}
+	for _, peer := range n.config.Peers {
+		matches = append(matches, n.match[peer])
+	}
+	slices.Sort(matches)
+	candidate := matches[len(matches)-n.majority()]
+	if term, _ := n.termAt(candidate); candidate > n.commit && term == n.term {
+		n.commit = candidate
+	}
+}
+
+func (n *Node) lastIndex() uint64 {
+	return uint64(len(n.log))
+}
+
+func (n *Node) lastTerm() uint64 {
+	term, _ := n.termAt(n.lastIndex())
+	return term
+}
+
+func (n *Node) termAt(index uint64) (uint64, bool) {
+	if index == 0 {
+		return 0, true
+	}
+	if index > n.lastIndex() {
+		return 0, false
+	}
+	return n.log[index-1].Term, true
 }
 
 func (n *Node) majority() int {
@@ -201,10 +374,13 @@ func (n *Node) resetTimer() {
 	n.timeout = n.config.ElectionTicks + n.config.Rand.IntN(n.config.ElectionTicks)
 }
 
-func (n *Node) broadcast(kind MessageType) []Message {
+func (n *Node) requestVotes() []Message {
 	messages := make([]Message, 0, len(n.config.Peers))
 	for _, peer := range n.config.Peers {
-		messages = append(messages, Message{Type: kind, From: n.config.ID, To: peer, Term: n.term})
+		messages = append(messages, Message{
+			Type: VoteRequest, From: n.config.ID, To: peer, Term: n.term,
+			Index: n.lastIndex(), LogTerm: n.lastTerm(),
+		})
 	}
 	return messages
 }

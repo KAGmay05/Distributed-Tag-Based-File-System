@@ -2,7 +2,6 @@ package raft
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 )
 
@@ -14,10 +13,12 @@ func heartbeat(from, to string, term uint64) Message {
 	return Message{Type: AppendRequest, From: from, To: to, Term: term}
 }
 
-func heartbeatsFrom(id string, term uint64) []Message {
+func firstHeartbeatsFrom(id string, term uint64) []Message {
 	var messages []Message
 	for _, peer := range peersOf(id) {
-		messages = append(messages, heartbeat(id, peer, term))
+		m := heartbeat(id, peer, term)
+		m.Entries = []Entry{noop(1, term)}
+		messages = append(messages, m)
 	}
 	return messages
 }
@@ -44,7 +45,7 @@ func TestACandidateLeadsWithThreeVotesAndSendsHeartbeatsAtOnce(t *testing.T) {
 	}
 
 	replies := n.Step(voteFor("n3", "n1", 1))
-	if want := heartbeatsFrom("n1", 1); !slices.Equal(replies, want) {
+	if want := firstHeartbeatsFrom("n1", 1); !sameMessages(replies, want) {
 		t.Fatalf("al ganar envió %+v, quería %+v", replies, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Leader, Term: 1, Leader: "n1"}); got != want {
@@ -111,9 +112,9 @@ func TestALeaderSendsAHeartbeatEveryTwoTicksAndNeverCampaigns(t *testing.T) {
 		got := n.Tick()
 		var want []Message
 		if tick%heartbeatTicks == 0 {
-			want = heartbeatsFrom("n1", 1)
+			want = firstHeartbeatsFrom("n1", 1)
 		}
-		if !slices.Equal(got, want) {
+		if !sameMessages(got, want) {
 			t.Fatalf("tick %d: envió %+v, quería %+v", tick, got, want)
 		}
 	}
@@ -157,8 +158,8 @@ func TestACandidateThatHearsTheLeaderOfItsTermFollowsIt(t *testing.T) {
 	becomeCandidate(t, n)
 
 	got := onlyReply(t, n.Step(heartbeat("n2", "n1", 1)))
-	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 1}
-	if got != want {
+	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 1, Granted: true}
+	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Follower, Term: 1, Leader: "n2"}); got != want {
@@ -173,8 +174,8 @@ func TestAFollowerFollowsTheLeaderOfAHigherTerm(t *testing.T) {
 	n := newNode(t, "n1", 1)
 
 	got := onlyReply(t, n.Step(heartbeat("n2", "n1", 2)))
-	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 2}
-	if got != want {
+	want := Message{Type: AppendResponse, From: "n1", To: "n2", Term: 2, Granted: true}
+	if !sameMessage(got, want) {
 		t.Fatalf("respuesta = %+v, quería %+v", got, want)
 	}
 	if got, want := n.Status(), (Status{ID: "n1", Role: Follower, Term: 2, Leader: "n2"}); got != want {
@@ -288,21 +289,7 @@ func tickWithoutLosses(nodes map[string]*Node) {
 }
 
 func agreedLeader(nodes map[string]*Node) (string, uint64) {
-	leader, term := "", uint64(0)
-	for _, id := range ids {
-		if s := nodes[id].Status(); s.Role == Leader {
-			if leader != "" {
-				return "", 0
-			}
-			leader, term = id, s.Term
-		}
-	}
-	for _, id := range ids {
-		if s := nodes[id].Status(); leader == "" || s.Term != term || s.Leader != leader {
-			return "", 0
-		}
-	}
-	return leader, term
+	return leaderAmong(nodes, ids)
 }
 
 func TestFiveNodesWithoutLossesAgreeOnOneLeaderThatLasts(t *testing.T) {

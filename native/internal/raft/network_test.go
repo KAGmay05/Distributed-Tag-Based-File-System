@@ -30,6 +30,9 @@ type network struct {
 	broken   map[[2]string]bool
 	leaders  map[uint64]string
 
+	committed []Entry
+	handed    map[string]uint64
+
 	tolerant   bool
 	violations int
 
@@ -48,6 +51,7 @@ func newNetwork(t *testing.T, seed uint64, f faults) *network {
 		side:    make(map[string]int),
 		broken:  make(map[[2]string]bool),
 		leaders: make(map[uint64]string),
+		handed:  make(map[string]uint64),
 	}
 }
 
@@ -100,6 +104,9 @@ func (net *network) tick() {
 			net.check()
 		}
 	}
+	if net.now%25 == 0 {
+		net.checkLogs()
+	}
 }
 
 func (net *network) run(ticks int) {
@@ -109,8 +116,19 @@ func (net *network) run(ticks int) {
 	}
 }
 
-func (net *network) check() {
+func (net *network) fail(format string, args ...any) {
 	net.t.Helper()
+	if net.tolerant {
+		net.violations++
+		return
+	}
+	net.t.Fatalf("semilla %d, tick %d: "+format, append([]any{net.seed, net.now}, args...)...)
+}
+
+func (net *network) check() {
+	for _, id := range ids {
+		net.collect(id)
+	}
 	for _, id := range ids {
 		s := net.nodes[id].Status()
 		if s.Role != Leader {
@@ -119,29 +137,94 @@ func (net *network) check() {
 		other, ok := net.leaders[s.Term]
 		if !ok {
 			net.leaders[s.Term] = id
+			net.checkCompleteness(id)
 			continue
 		}
-		if other == id {
-			continue
+		if other != id {
+			net.fail("dos líderes en el mandato %d: %s y %s", s.Term, other, id)
 		}
-		if !net.tolerant {
-			net.t.Fatalf("semilla %d, tick %d: dos líderes en el mandato %d: %s y %s", net.seed, net.now, s.Term, other, id)
-		}
-		net.violations++
 	}
 }
 
-func (net *network) restart(id string, keepTerm, keepVote bool) {
+func (net *network) collect(id string) {
+	for _, e := range net.nodes[id].Committed() {
+		if e.Index != net.handed[id]+1 {
+			net.fail("%s entregó la entrada %d justo después de la %d", id, e.Index, net.handed[id])
+		}
+		net.handed[id] = e.Index
+		switch known := uint64(len(net.committed)); {
+		case e.Index == known+1:
+			net.committed = append(net.committed, e)
+		case e.Index > known+1:
+			net.fail("%s entregó la entrada %d y solo se conocían %d", id, e.Index, known)
+		case !sameEntries([]Entry{e}, net.committed[e.Index-1:e.Index]):
+			net.fail("%s entregó %s y antes se entregó %s", id, describe([]Entry{e}), describe(net.committed[e.Index-1:e.Index]))
+		}
+	}
+}
+
+func (net *network) checkCompleteness(id string) {
+	log := net.nodes[id].log
+	if len(log) < len(net.committed) || !sameEntries(log[:len(net.committed)], net.committed) {
+		net.fail("%s es líder sin todas las entradas confirmadas: tiene %s", id, describe(log))
+	}
+}
+
+func (net *network) checkLogs() {
+	for i, a := range ids {
+		n := net.nodes[a]
+		if n.commit > n.lastIndex() {
+			net.fail("%s tiene commit %d con solo %d entradas", a, n.commit, n.lastIndex())
+			continue
+		}
+		upTo := min(n.commit, uint64(len(net.committed)))
+		if !sameEntries(n.log[:upTo], net.committed[:upTo]) {
+			net.fail("%s cambió entradas ya confirmadas", a)
+		}
+		for _, b := range ids[i+1:] {
+			net.checkMatching(a, b)
+		}
+	}
+}
+
+func (net *network) checkMatching(a, b string) {
+	x, y := net.nodes[a].log, net.nodes[b].log
+	for i := min(len(x), len(y)); i > 0; i-- {
+		if x[i-1].Term == y[i-1].Term {
+			if !sameEntries(x[:i], y[:i]) {
+				net.fail("%s y %s comparten la entrada %d/%d pero no lo anterior", a, b, i, x[i-1].Term)
+			}
+			return
+		}
+	}
+}
+
+func (net *network) useBatches(size int) {
+	for _, n := range net.nodes {
+		n.config.MaxEntries = size
+	}
+}
+
+type memory struct {
+	term, vote, log bool
+}
+
+func (net *network) restart(id string, keep memory) {
 	net.t.Helper()
 	old := net.nodes[id]
 	n := newNode(net.t, id, net.random.Uint64())
-	if keepTerm {
+	n.config.MaxEntries = old.config.MaxEntries
+	if keep.term {
 		n.term = old.term
 	}
-	if keepVote {
+	if keep.vote {
 		n.votedFor = old.votedFor
 	}
+	if keep.log {
+		n.log = slices.Clone(old.log)
+	}
 	net.nodes[id] = n
+	net.handed[id] = 0
 }
 
 func (net *network) leader() (string, uint64) {

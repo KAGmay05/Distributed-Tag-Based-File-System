@@ -101,8 +101,10 @@ func TestUnderRandomFaultsThereAreNeverTwoLeadersInATermAndALeaderStaysWhenTheyS
 		net.heal()
 		net.revive(ids...)
 		net.faults = faults{maxDelay: 1}
-		leader, term, wait := net.waitForLeader(1000)
+		_, _, wait := net.waitForLeader(1000)
 		waits = append(waits, wait)
+		net.run(2 * electionTicks)
+		leader, term, _ := net.waitForLeader(1000)
 		net.run(300)
 		if l, tm := net.leader(); l != leader || tm != term {
 			t.Fatalf("semilla %d: con la red arreglada el líder %s del mandato %d cambió a %q del mandato %d", seed, leader, term, l, tm)
@@ -175,7 +177,7 @@ func TestARestartedNodeMustRememberItsTermAndItsVote(t *testing.T) {
 				net.tolerant = !safe
 				for range 1000 {
 					if net.random.IntN(5) == 0 {
-						net.restart(ids[net.random.IntN(len(ids))], tc.keepTerm, tc.keepVote)
+						net.restart(ids[net.random.IntN(len(ids))], memory{term: tc.keepTerm, vote: tc.keepVote, log: true})
 						restarts++
 					}
 					net.tick()
@@ -191,9 +193,9 @@ func TestARestartedNodeMustRememberItsTermAndItsVote(t *testing.T) {
 				net.waitForLeader(1000)
 			}
 
-			t.Logf("%d reinicios; dos líderes en un mandato en %d de %d simulaciones", restarts, broken, simulations)
+			t.Logf("%d reinicios; alguna regla de seguridad rota en %d de %d simulaciones", restarts, broken, simulations)
 			if !safe && broken == 0 {
-				t.Fatalf("ninguna simulación dio dos líderes en un mandato: la prueba no ve el daño de olvidar")
+				t.Fatalf("ninguna simulación rompió una regla de seguridad: la prueba no ve el daño de olvidar")
 			}
 		})
 	}

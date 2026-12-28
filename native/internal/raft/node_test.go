@@ -1,6 +1,8 @@
 package raft
 
 import (
+	"bytes"
+	"encoding/json"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -12,6 +14,7 @@ var ids = []string{"n1", "n2", "n3", "n4", "n5"}
 const (
 	heartbeatTicks = 2
 	electionTicks  = 10
+	maxEntries     = 3
 )
 
 func peersOf(id string) []string {
@@ -24,6 +27,7 @@ func configFor(id string, seed uint64) Config {
 		Peers:          peersOf(id),
 		HeartbeatTicks: heartbeatTicks,
 		ElectionTicks:  electionTicks,
+		MaxEntries:     maxEntries,
 		Rand:           rand.New(rand.NewPCG(seed, 0)),
 	}
 }
@@ -48,6 +52,16 @@ func ticksUntilMessages(t *testing.T, n *Node) (int, []Message) {
 	return 0, nil
 }
 
+func sameMessage(a, b Message) bool {
+	x, errX := json.Marshal(a)
+	y, errY := json.Marshal(b)
+	return errX == nil && errY == nil && bytes.Equal(x, y)
+}
+
+func sameMessages(a, b []Message) bool {
+	return slices.EqualFunc(a, b, sameMessage)
+}
+
 func TestANewNodeIsAFollowerInTermZeroWithoutLeader(t *testing.T) {
 	got := newNode(t, "n1", 1).Status()
 	want := Status{ID: "n1", Role: Follower, Term: 0, Leader: ""}
@@ -67,7 +81,7 @@ func TestWithoutHeartbeatsAFollowerBecomesACandidateAndAsksEveryPeerForItsVote(t
 	for _, peer := range peersOf("n3") {
 		want = append(want, Message{Type: VoteRequest, From: "n3", To: peer, Term: 1})
 	}
-	if !slices.Equal(messages, want) {
+	if !sameMessages(messages, want) {
 		t.Fatalf("mensajes = %+v, quería %+v", messages, want)
 	}
 }
@@ -170,6 +184,7 @@ func TestABadConfigIsRejected(t *testing.T) {
 		{"compañero repetido", func(c *Config) { c.Peers = append(c.Peers, c.Peers[0]) }, "repetido"},
 		{"latido de 0 ticks", func(c *Config) { c.HeartbeatTicks = 0 }, "HeartbeatTicks"},
 		{"plazo igual al latido", func(c *Config) { c.ElectionTicks = c.HeartbeatTicks }, "ElectionTicks"},
+		{"lotes de 0 entradas", func(c *Config) { c.MaxEntries = 0 }, "MaxEntries"},
 		{"sin azar", func(c *Config) { c.Rand = nil }, "Rand"},
 	}
 	for _, tc := range cases {
