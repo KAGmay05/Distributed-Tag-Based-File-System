@@ -32,15 +32,22 @@ func (s *MemoryStorage) SaveState(state HardState) error {
 }
 
 func (s *MemoryStorage) SaveLog(keep uint64, entries []Entry) error {
-	if keep > uint64(len(s.log)) {
-		return fmt.Errorf("no se pueden conservar %d entradas: solo hay %d", keep, len(s.log))
+	if err := checkAppend(keep, uint64(len(s.log)), entries); err != nil {
+		return err
+	}
+	s.log = append(s.log[:keep], cloneEntries(entries)...)
+	return nil
+}
+
+func checkAppend(keep, count uint64, entries []Entry) error {
+	if keep > count {
+		return fmt.Errorf("no se pueden conservar %d entradas: solo hay %d", keep, count)
 	}
 	for i, e := range entries {
 		if want := keep + 1 + uint64(i); e.Index != want {
 			return fmt.Errorf("la entrada %d llega en el lugar de la %d", e.Index, want)
 		}
 	}
-	s.log = append(s.log[:keep], cloneEntries(entries)...)
 	return nil
 }
 
