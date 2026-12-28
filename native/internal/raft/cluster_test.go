@@ -28,11 +28,21 @@ func (net *network) propose(command string) (proposal, bool) {
 	if id == "" {
 		return proposal{}, false
 	}
-	e, messages, err := net.nodes[id].Propose([]byte(command))
-	if err != nil {
-		net.t.Fatalf("semilla %d, tick %d: Propose en %s: %v", net.seed, net.now, id, err)
+	var e Entry
+	action := func() []Message {
+		var messages []Message
+		var err error
+		e, messages, err = net.nodes[id].Propose([]byte(command))
+		if err != nil {
+			net.t.Fatalf("semilla %d, tick %d: Propose en %s: %v", net.seed, net.now, id, err)
+		}
+		return messages
 	}
-	net.send(messages)
+	if net.tearing[id] {
+		net.tearDuring(id, action)
+	} else {
+		net.send(action())
+	}
 	net.check()
 	return proposal{entry: e, leader: id}, true
 }
