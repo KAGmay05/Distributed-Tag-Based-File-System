@@ -96,11 +96,13 @@ func (net *network) tick() {
 		}
 		net.delivered++
 		net.send(net.nodes[e.message.To].Step(e.message))
+		net.checkSaved(e.message.To)
 		net.check()
 	}
 	for _, id := range ids {
 		if !net.down[id] {
 			net.send(net.nodes[id].Tick())
+			net.checkSaved(id)
 			net.check()
 		}
 	}
@@ -181,6 +183,9 @@ func (net *network) checkLogs() {
 		if !sameEntries(n.log[:upTo], net.committed[:upTo]) {
 			net.fail("%s cambió entradas ya confirmadas", a)
 		}
+		if saved := n.config.Storage.(*MemoryStorage).log; !sameEntries(saved, n.log) {
+			net.fail("%s tiene guardado %s y en memoria %s", a, describe(saved), describe(n.log))
+		}
 		for _, b := range ids[i+1:] {
 			net.checkMatching(a, b)
 		}
@@ -212,19 +217,42 @@ type memory struct {
 func (net *network) restart(id string, keep memory) {
 	net.t.Helper()
 	old := net.nodes[id]
-	n := newNode(net.t, id, net.random.Uint64())
-	n.config.MaxEntries = old.config.MaxEntries
-	if keep.term {
-		n.term = old.term
+	state, log, err := old.config.Storage.Load()
+	if err != nil {
+		net.t.Fatalf("Load de %s: %v", id, err)
 	}
-	if keep.vote {
-		n.votedFor = old.votedFor
+	if !keep.log {
+		log = nil
 	}
-	if keep.log {
-		n.log = slices.Clone(old.log)
+	if !keep.term {
+		state.Term = 0
+		if len(log) > 0 {
+			state.Term = log[len(log)-1].Term
+		}
+	}
+	if !keep.vote || state.Term == 0 {
+		state.Vote = ""
+	}
+	config := configFor(id, net.random.Uint64())
+	config.MaxEntries = old.config.MaxEntries
+	config.Storage = savedAs(state, log...)
+	n, err := NewNode(config)
+	if err != nil {
+		net.t.Fatalf("NewNode(%s) al reiniciar: %v", id, err)
 	}
 	net.nodes[id] = n
 	net.handed[id] = 0
+}
+
+func (net *network) checkSaved(id string) {
+	n := net.nodes[id]
+	s := n.config.Storage.(*MemoryStorage)
+	last := len(n.log) - 1
+	if s.state != (HardState{Term: n.term, Vote: n.votedFor}) || len(s.log) != len(n.log) ||
+		(last >= 0 && !sameEntries(s.log[last:], n.log[last:])) {
+		net.fail("%s habló sin guardar lo que sabe: guardado %+v con %d entradas, en memoria mandato %d, voto %q y %d entradas",
+			id, s.state, len(s.log), n.term, n.votedFor, len(n.log))
+	}
 }
 
 func (net *network) leader() (string, uint64) {
