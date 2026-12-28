@@ -29,6 +29,7 @@ func configFor(id string, seed uint64) Config {
 		ElectionTicks:  electionTicks,
 		MaxEntries:     maxEntries,
 		Rand:           rand.New(rand.NewPCG(seed, 0)),
+		Storage:        &MemoryStorage{},
 	}
 }
 
@@ -186,6 +187,7 @@ func TestABadConfigIsRejected(t *testing.T) {
 		{"plazo igual al latido", func(c *Config) { c.ElectionTicks = c.HeartbeatTicks }, "ElectionTicks"},
 		{"lotes de 0 entradas", func(c *Config) { c.MaxEntries = 0 }, "MaxEntries"},
 		{"sin azar", func(c *Config) { c.Rand = nil }, "Rand"},
+		{"sin almacenamiento", func(c *Config) { c.Storage = nil }, "Storage"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

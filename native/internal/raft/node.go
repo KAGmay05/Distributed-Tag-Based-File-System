@@ -40,6 +40,7 @@ type Config struct {
 	ElectionTicks  int
 	MaxEntries     int
 	Rand           *rand.Rand
+	Storage        Storage
 }
 
 func (c Config) validate() error {
@@ -69,6 +70,9 @@ func (c Config) validate() error {
 	}
 	if c.Rand == nil {
 		return errors.New("falta Rand")
+	}
+	if c.Storage == nil {
+		return errors.New("falta Storage")
 	}
 	return nil
 }
@@ -101,7 +105,14 @@ func NewNode(config Config) (*Node, error) {
 		return nil, err
 	}
 	config.Peers = slices.Clone(config.Peers)
-	n := &Node{config: config, role: Follower}
+	state, log, err := config.Storage.Load()
+	if err != nil {
+		return nil, fmt.Errorf("no se pudo leer lo guardado: %w", err)
+	}
+	if err := config.validateSaved(state, log); err != nil {
+		return nil, fmt.Errorf("lo guardado no vale: %w", err)
+	}
+	n := &Node{config: config, role: Follower, term: state.Term, votedFor: state.Vote, log: log}
 	n.resetTimer()
 	return n, nil
 }
