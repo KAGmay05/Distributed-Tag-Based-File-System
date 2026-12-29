@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -339,8 +340,34 @@ func (set *replicaSet) waitForSameState(want string, ids ...string) {
 	}
 }
 
-func (set *replicaSet) getFrom(id, user, fileID string) (api.File, error) {
-	return set.client(id).Get(context.Background(), api.GetRequest{User: user, FileID: fileID})
+func askOnce(ctx context.Context, url, path string, req any) (string, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url+path, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	r, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer r.Body.Close()
+	var resp api.ErrorResponse
+	if err := json.NewDecoder(r.Body).Decode(&resp); err != nil {
+		return "", err
+	}
+	return resp.Error, nil
+}
+
+func (set *replicaSet) askOnly(id, path string, req any) string {
+	set.t.Helper()
+	name, err := askOnce(context.Background(), set.urls[id], path, req)
+	if err != nil {
+		set.t.Fatalf("%s a %s: %v", path, id, err)
+	}
+	return name
 }
 
 func TestNewReplicatedServerChecksItsParts(t *testing.T) {
@@ -439,20 +466,18 @@ func TestAnIsolatedLeaderNeverAnswersWithOldData(t *testing.T) {
 		return err
 	})
 
-	file, err := set.getFrom(old, "ana", "f1")
-	if errName(err) != api.ServiceUnavailable {
-		t.Fatalf("el líder aislado contestó %+v, %v; se esperaba ServiceUnavailable", file, err)
+	if name := set.askOnly(old, api.PathGet, api.GetRequest{User: "ana", FileID: "f1"}); name != api.ServiceUnavailable {
+		t.Fatalf("el líder aislado contestó %q a una lectura; se esperaba ServiceUnavailable", name)
 	}
-	if err := set.client(old).Intent(context.Background(), api.IntentRequest{FileID: "f2", ContentHash: "h2"}); errName(err) != api.ServiceUnavailable {
-		t.Fatalf("un cambio en el líder aislado dio %v, se esperaba ServiceUnavailable", err)
+	if name := set.askOnly(old, api.PathIntent, api.IntentRequest{FileID: "f2", ContentHash: "h2"}); name != api.ServiceUnavailable {
+		t.Fatalf("un cambio en el líder aislado dio %q, se esperaba ServiceUnavailable", name)
 	}
 
 	set.replicas[old].cut.Store(false)
 	eventually(t, 5*time.Second, "que el viejo líder supiera que ya no manda", func() bool {
-		_, err := set.getFrom(old, "ana", "f1")
-		return errName(err) == api.NotLeader
+		return set.askOnly(old, api.PathGet, api.GetRequest{User: "ana", FileID: "f1"}) == api.NotLeader
 	})
-	file, err = set.get("ana", "f1")
+	file, err := set.get("ana", "f1")
 	if err != nil || file.Name != "nuevo.jpg" {
 		t.Fatalf("get = %+v, %v; se esperaba nuevo.jpg", file, err)
 	}
@@ -468,7 +493,7 @@ func TestAnEntryLostWithItsLeaderIsAnsweredWithNotLeaderAndNeverApplied(t *testi
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if err := NewClient(set.urls[old]).Intent(ctx, api.IntentRequest{FileID: "corto", ContentHash: "h8"}); errName(err) != api.ServiceUnavailable {
+	if _, err := askOnce(ctx, set.urls[old], api.PathIntent, api.IntentRequest{FileID: "corto", ContentHash: "h8"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("una petición que se cansa de esperar dio %v", err)
 	}
 	if took := time.Since(start); took > 2*time.Second {
@@ -480,9 +505,13 @@ func TestAnEntryLostWithItsLeaderIsAnsweredWithNotLeaderAndNeverApplied(t *testi
 		return len(oldSrv.waiting) == 0
 	})
 
-	lost := make(chan error, 1)
+	lost := make(chan string, 1)
 	go func() {
-		lost <- set.client(old).Intent(context.Background(), api.IntentRequest{FileID: "perdido", ContentHash: "h9"})
+		name, err := askOnce(context.Background(), set.urls[old], api.PathIntent, api.IntentRequest{FileID: "perdido", ContentHash: "h9"})
+		if err != nil {
+			name = err.Error()
+		}
+		lost <- name
 	}()
 	eventually(t, 5*time.Second, "que el líder aislado propusiera la petición", func() bool {
 		oldSrv.mu.Lock()
@@ -493,9 +522,9 @@ func TestAnEntryLostWithItsLeaderIsAnsweredWithNotLeaderAndNeverApplied(t *testi
 	set.replicas[old].cut.Store(false)
 
 	select {
-	case err := <-lost:
-		if errName(err) != api.NotLeader {
-			t.Fatalf("la petición perdida dio %v, se esperaba NotLeader", err)
+	case name := <-lost:
+		if name != api.NotLeader {
+			t.Fatalf("la petición perdida dio %q, se esperaba NotLeader", name)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("la petición perdida no contestó")

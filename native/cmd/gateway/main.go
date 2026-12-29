@@ -1,9 +1,12 @@
 // Command gateway arranca el proceso gateway de un nodo: recibe las peticiones
 // de los clientes y coordina meta y los stores de todos los nodos.
 //
-//	gateway -addr :8100 -meta http://localhost:8102 \
+//	gateway -addr :8100 -meta http://nodo1:8102,http://nodo2:8102,http://nodo3:8102 \
 //	  -stores nodo1=http://nodo1:8101,nodo2=http://nodo2:8101,nodo3=http://nodo3:8101 \
 //	  -users users.json
+//
+// -meta lleva las direcciones de las réplicas de meta separadas por comas; el
+// cliente busca al líder entre ellas. Conviene poner primero la de este nodo.
 //
 // Para probar con un solo store hay que añadir -copies 1.
 //
@@ -22,6 +25,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,7 +40,7 @@ import (
 
 func main() {
 	addr := flag.String("addr", ":8100", "dirección donde escucha")
-	metaURL := flag.String("meta", "http://localhost:8102", "dirección de meta")
+	metaURL := flag.String("meta", "http://localhost:8102", "direcciones de las réplicas de meta, separadas por comas")
 	storeList := flag.String("stores", "", "stores de todos los nodos: nombre=dirección,…")
 	copies := flag.Int("copies", 3, "copias de cada contenido")
 	usersPath := flag.String("users", "users.json", "archivo de usuarios")
@@ -67,7 +71,12 @@ func main() {
 		slog.Error("no hay suficientes stores", "error", err)
 		os.Exit(1)
 	}
-	metaClient := meta.NewClient(*metaURL)
+	metaURLs := strings.Split(*metaURL, ",")
+	if strings.TrimSpace(*metaURL) == "" {
+		slog.Error("la opción -meta no tiene ninguna dirección")
+		os.Exit(1)
+	}
+	metaClient := meta.NewClient(metaURLs...)
 	g := gateway.New(metaClient, replicas, users)
 
 	if *cleanupEvery > 0 {
