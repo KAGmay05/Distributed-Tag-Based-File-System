@@ -15,6 +15,7 @@ const (
 	OpDeleteByQuery     = "delete-by-query"
 	OpAddTagsByQuery    = "add-tags-by-query"
 	OpRemoveTagsByQuery = "remove-tags-by-query"
+	OpRead              = "read"
 )
 
 type Command struct {

@@ -15,7 +15,7 @@ import (
 
 func startClient(t *testing.T) *Client {
 	t.Helper()
-	_, url := startServer(t)
+	_, url := startAlone(t)
 	return NewClient(url + "/")
 }
 
