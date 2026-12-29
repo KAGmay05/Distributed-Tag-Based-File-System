@@ -40,6 +40,7 @@ type Config struct {
 	ElectionTicks  int
 	MaxEntries     int
 	Rand           *rand.Rand
+	Storage        Storage
 }
 
 func (c Config) validate() error {
@@ -70,6 +71,9 @@ func (c Config) validate() error {
 	if c.Rand == nil {
 		return errors.New("falta Rand")
 	}
+	if c.Storage == nil {
+		return errors.New("falta Storage")
+	}
 	return nil
 }
 
@@ -94,6 +98,9 @@ type Node struct {
 	match    map[string]uint64
 	commit   uint64
 	applied  uint64
+	saved    HardState
+	stable   uint64
+	err      error
 }
 
 func NewNode(config Config) (*Node, error) {
@@ -101,7 +108,17 @@ func NewNode(config Config) (*Node, error) {
 		return nil, err
 	}
 	config.Peers = slices.Clone(config.Peers)
-	n := &Node{config: config, role: Follower}
+	state, log, err := config.Storage.Load()
+	if err != nil {
+		return nil, fmt.Errorf("no se pudo leer lo guardado: %w", err)
+	}
+	if err := config.validateSaved(state, log); err != nil {
+		return nil, fmt.Errorf("lo guardado no vale: %w", err)
+	}
+	n := &Node{
+		config: config, role: Follower, term: state.Term, votedFor: state.Vote, log: log,
+		saved: state, stable: uint64(len(log)),
+	}
 	n.resetTimer()
 	return n, nil
 }
@@ -110,7 +127,18 @@ func (n *Node) Status() Status {
 	return Status{ID: n.config.ID, Role: n.role, Term: n.term, Leader: n.leader}
 }
 
+func (n *Node) Err() error {
+	return n.err
+}
+
 func (n *Node) Tick() []Message {
+	if n.err != nil {
+		return nil
+	}
+	return n.persist(n.tick())
+}
+
+func (n *Node) tick() []Message {
 	n.elapsed++
 	if n.role == Leader {
 		if n.elapsed < n.config.HeartbeatTicks {
@@ -126,6 +154,9 @@ func (n *Node) Tick() []Message {
 }
 
 func (n *Node) Propose(command []byte) (Entry, []Message, error) {
+	if n.err != nil {
+		return Entry{}, nil, n.err
+	}
 	if len(command) == 0 {
 		return Entry{}, nil, ErrEmptyCommand
 	}
@@ -135,11 +166,15 @@ func (n *Node) Propose(command []byte) (Entry, []Message, error) {
 	entry := Entry{Index: n.lastIndex() + 1, Term: n.term, Command: command}
 	n.log = append(n.log, Entry{Index: entry.Index, Term: entry.Term, Command: bytes.Clone(command)})
 	n.advanceCommit()
-	return entry, n.replicate(), nil
+	messages := n.persist(n.replicate())
+	if n.err != nil {
+		return Entry{}, nil, n.err
+	}
+	return entry, messages, nil
 }
 
 func (n *Node) Committed() []Entry {
-	if n.applied >= n.commit {
+	if n.err != nil || n.applied >= n.commit {
 		return nil
 	}
 	entries := slices.Clone(n.log[n.applied:n.commit])
@@ -148,9 +183,13 @@ func (n *Node) Committed() []Entry {
 }
 
 func (n *Node) Step(m Message) []Message {
-	if !n.accepts(m) {
+	if n.err != nil || !n.accepts(m) {
 		return nil
 	}
+	return n.persist(n.step(m))
+}
+
+func (n *Node) step(m Message) []Message {
 	if m.Term > n.term {
 		n.becomeFollower(m.Term)
 	}
@@ -173,6 +212,24 @@ func (n *Node) Step(m Message) []Message {
 		}
 	}
 	return nil
+}
+
+func (n *Node) persist(messages []Message) []Message {
+	if state := (HardState{Term: n.term, Vote: n.votedFor}); state != n.saved {
+		if err := n.config.Storage.SaveState(state); err != nil {
+			n.err = fmt.Errorf("no se pudo guardar el mandato y el voto: %w", err)
+			return nil
+		}
+		n.saved = state
+	}
+	if n.stable < n.lastIndex() {
+		if err := n.config.Storage.SaveLog(n.stable, n.log[n.stable:]); err != nil {
+			n.err = fmt.Errorf("no se pudo guardar el log: %w", err)
+			return nil
+		}
+		n.stable = n.lastIndex()
+	}
+	return messages
 }
 
 func (n *Node) accepts(m Message) bool {
@@ -214,6 +271,7 @@ func (n *Node) appendEntries(m Message) Message {
 	}
 	for i, e := range m.Entries {
 		if term, ok := n.termAt(e.Index); !ok || term != e.Term {
+			n.stable = min(n.stable, e.Index-1)
 			n.log = append(n.log[:e.Index-1], m.Entries[i:]...)
 			break
 		}

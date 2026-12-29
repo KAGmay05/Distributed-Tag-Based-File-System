@@ -36,6 +36,9 @@ type network struct {
 	tolerant   bool
 	violations int
 
+	tearing               map[string]bool
+	tornWrites, tornTails int
+
 	delivered, lost, duplicated, delayed, cut int
 }
 
@@ -95,14 +98,26 @@ func (net *network) tick() {
 			continue
 		}
 		net.delivered++
-		net.send(net.nodes[e.message.To].Step(e.message))
+		to := e.message.To
+		if net.tearing[to] {
+			net.stepTearing(to, e.message)
+		} else {
+			net.send(net.nodes[to].Step(e.message))
+		}
+		net.checkSaved(to)
 		net.check()
 	}
 	for _, id := range ids {
-		if !net.down[id] {
-			net.send(net.nodes[id].Tick())
-			net.check()
+		if net.down[id] {
+			continue
 		}
+		if net.tearing[id] {
+			net.tearDuring(id, net.nodes[id].Tick)
+		} else {
+			net.send(net.nodes[id].Tick())
+		}
+		net.checkSaved(id)
+		net.check()
 	}
 	if net.now%25 == 0 {
 		net.checkLogs()
@@ -181,9 +196,34 @@ func (net *network) checkLogs() {
 		if !sameEntries(n.log[:upTo], net.committed[:upTo]) {
 			net.fail("%s cambió entradas ya confirmadas", a)
 		}
+		net.checkStorage(a)
 		for _, b := range ids[i+1:] {
 			net.checkMatching(a, b)
 		}
+	}
+}
+
+func (net *network) checkStorage(id string) {
+	n := net.nodes[id]
+	var state HardState
+	var saved []Entry
+	switch s := n.config.Storage.(type) {
+	case *MemoryStorage:
+		state, saved = s.state, s.log
+	case *DiskStorage:
+		if net.down[id] {
+			return
+		}
+		if err := n.Err(); err != nil {
+			net.t.Fatalf("semilla %d, tick %d: %s dejó de guardar: %v", net.seed, net.now, id, err)
+		}
+		state, saved = onDisk(net.t, s.dir)
+	default:
+		return
+	}
+	if state != (HardState{Term: n.term, Vote: n.votedFor}) || !sameEntries(saved, n.log) {
+		net.fail("%s tiene guardado %+v %s y en memoria mandato %d, voto %q y %s",
+			id, state, describe(saved), n.term, n.votedFor, describe(n.log))
 	}
 }
 
@@ -209,22 +249,63 @@ type memory struct {
 	term, vote, log bool
 }
 
+var everything = memory{term: true, vote: true, log: true}
+
 func (net *network) restart(id string, keep memory) {
 	net.t.Helper()
 	old := net.nodes[id]
-	n := newNode(net.t, id, net.random.Uint64())
-	n.config.MaxEntries = old.config.MaxEntries
-	if keep.term {
-		n.term = old.term
+	config := configFor(id, net.random.Uint64())
+	config.MaxEntries = old.config.MaxEntries
+	if disk, ok := old.config.Storage.(*DiskStorage); ok {
+		if keep != everything {
+			net.t.Fatalf("un nodo en disco no puede olvidar parte de lo guardado")
+		}
+		disk.Close()
+		config.Storage = openDisk(net.t, disk.dir)
+	} else {
+		config.Storage = forgetting(net.t, old.config.Storage, keep)
 	}
-	if keep.vote {
-		n.votedFor = old.votedFor
-	}
-	if keep.log {
-		n.log = slices.Clone(old.log)
+	n, err := NewNode(config)
+	if err != nil {
+		net.t.Fatalf("NewNode(%s) al reiniciar: %v", id, err)
 	}
 	net.nodes[id] = n
 	net.handed[id] = 0
+}
+
+func forgetting(t *testing.T, s Storage, keep memory) *MemoryStorage {
+	t.Helper()
+	state, log, err := s.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !keep.log {
+		log = nil
+	}
+	if !keep.term {
+		state.Term = 0
+		if len(log) > 0 {
+			state.Term = log[len(log)-1].Term
+		}
+	}
+	if !keep.vote || state.Term == 0 {
+		state.Vote = ""
+	}
+	return savedAs(state, log...)
+}
+
+func (net *network) checkSaved(id string) {
+	n := net.nodes[id]
+	s, ok := n.config.Storage.(*MemoryStorage)
+	if !ok {
+		return
+	}
+	last := len(n.log) - 1
+	if s.state != (HardState{Term: n.term, Vote: n.votedFor}) || len(s.log) != len(n.log) ||
+		(last >= 0 && !sameEntries(s.log[last:], n.log[last:])) {
+		net.fail("%s habló sin guardar lo que sabe: guardado %+v con %d entradas, en memoria mandato %d, voto %q y %d entradas",
+			id, s.state, len(s.log), n.term, n.votedFor, len(n.log))
+	}
 }
 
 func (net *network) leader() (string, uint64) {
