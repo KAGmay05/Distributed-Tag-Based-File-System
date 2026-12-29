@@ -4,5 +4,8 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 
+# El cliente compilado para Windows (native/deploy/README.md).
+native/*.exe
+
 # Logs que guardan las pruebas del cluster en Docker al terminar.
 native/deploy/cluster-test.log
