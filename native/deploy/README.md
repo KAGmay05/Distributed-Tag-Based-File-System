@@ -200,36 +200,48 @@ docker run -d --name node5 --hostname node5 --network tagfs `
 ## 7. Comprobar que está todo arriba
 
 ```powershell
-docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+docker ps
 ```
 
+Tienen que salir los cinco, con `Up` en la columna `STATUS`:
+
 ```
-NAMES     STATUS          PORTS
-node5     Up 3 seconds    8101-8102/tcp, 0.0.0.0:8150->8100/tcp
-node4     Up 4 seconds    8101-8102/tcp, 0.0.0.0:8140->8100/tcp
-node3     Up 5 seconds    8101-8102/tcp, 0.0.0.0:8130->8100/tcp
-node2     Up 5 seconds    8101-8102/tcp, 0.0.0.0:8120->8100/tcp
-node1     Up 15 seconds   8101-8102/tcp, 0.0.0.0:8110->8100/tcp
+CONTAINER ID   IMAGE        ...   STATUS         PORTS                                   NAMES
+091d08a3feb9   tagfs-node   ...   Up 3 seconds   8101-8102/tcp, 0.0.0.0:8150->8100/tcp   node5
+f944c1f639e4   tagfs-node   ...   Up 4 seconds   8101-8102/tcp, 0.0.0.0:8140->8100/tcp   node4
+180da8f873cf   tagfs-node   ...   Up 5 seconds   8101-8102/tcp, 0.0.0.0:8130->8100/tcp   node3
+d8e3cf6e982e   tagfs-node   ...   Up 6 seconds   8101-8102/tcp, 0.0.0.0:8120->8100/tcp   node2
+e5cda0bf3bfb   tagfs-node   ...   Up 8 seconds   8101-8102/tcp, 0.0.0.0:8110->8100/tcp   node1
 ```
 
 Y que los cinco están en la red:
 
 ```powershell
-docker network inspect tagfs -f "{{range .Containers}}{{.Name}} {{end}}"
+docker network inspect tagfs | findstr Name
 ```
 
 ```
-node3 node1 node5 node4 node2
+        "Name": "tagfs",
+                "Name": "node5",
+                "Name": "node2",
+                "Name": "node1",
+                "Name": "node4",
+                "Name": "node3",
 ```
+
+La primera línea es el nombre de la red; las demás, los contenedores que
+están dentro.
 
 ## 8. Usar el sistema
 
 ### Desde Windows
 
-Compilamos el cliente una vez (hace falta Go):
+Compilamos el cliente una vez (hace falta Go) y le ponemos un nombre corto,
+`tagfs`, para no escribir la ruta entera cada vez:
 
 ```powershell
 cd native; go build -o tagfs.exe ./cmd/tagfs; cd ..
+Set-Alias tagfs "$PWD\native\tagfs.exe"
 ```
 
 Por defecto `tagfs` busca un gateway en `localhost:8100`, que aquí no existe.
@@ -237,11 +249,9 @@ Le decimos cuáles son los nuestros, y con qué usuario entramos:
 
 ```powershell
 $env:TAGFS_GATEWAYS = "localhost:8110,localhost:8120,localhost:8130,localhost:8140,localhost:8150"
-$env:TAGFS_USER     = "test01"
+$env:TAGFS_USER = "test01"
 $env:TAGFS_PASSWORD = "test"
-$tagfs = "$PWD\native\tagfs.exe"
-
-& $tagfs check
+tagfs check
 ```
 
 ```
@@ -249,6 +259,9 @@ usuario y contraseña correctos: test01
 ```
 
 Si un gateway no contesta, `tagfs` prueba el siguiente de la lista.
+
+El alias y las variables duran lo que dure la terminal: si se abre otra, hay
+que volver a escribirlos.
 
 ### Desde un contenedor dentro de la red
 
@@ -269,20 +282,20 @@ usuario y contraseña correctos: test01
 
 ## 9. Mirar por dentro
 
-Dónde está guardado un contenido. El store usa como nombre el SHA-256 de los
-bytes, así que primero lo calculamos y luego miramos cada store:
+Qué guarda el store de un nodo:
 
 ```powershell
-(Get-FileHash nota.txt -Algorithm SHA256).Hash.ToLower()
-foreach ($n in 1..5) { "node${n}: " + (docker exec node$n ls /data/store) }
+docker exec node1 ls /data/store
 ```
 
-(`"node${n}:"` va con llaves: con `"node$n:"` PowerShell da error.)
+Sale un nombre largo por cada contenido guardado: es el SHA-256 de sus bytes.
+No hace falta calcularlo: en las pruebas decimos qué nombre tiene que salir.
+Para mirar los cinco nodos se escribe cinco veces, cambiando el número.
 
-Los logs de un nodo, filtrando lo que interesa:
+Buscar algo en los logs de un nodo:
 
 ```powershell
-docker logs node1 2>&1 | Select-String "reparada"
+docker logs node1 2>&1 | Select-String reparada
 ```
 
 Los programas escriben sus logs por la salida de error, por eso el `2>&1`.
@@ -294,7 +307,7 @@ Los programas escriben sus logs por la salida de error, por eso el `2>&1`.
 | Caída (como si se fuera la luz) | `docker kill node3` | `docker start node3` | `Exited (137)` |
 | Apagado ordenado | `docker stop node3` | `docker start node3` | `Exited (0)` |
 | Congelado (encendido, pero no contesta) | `docker pause node2` | `docker unpause node2` | `Up ... (Paused)` |
-| Aislado (sin red) | `docker network disconnect tagfs node4` | `docker network connect tagfs node4` | `Up` (no se nota: hay que mirar la red) |
+| Aislado (sin red) | `docker network disconnect tagfs node4` | `docker network connect tagfs node4` | `Up` (no se nota: hay que mirar la red, paso 7) |
 
 Un nodo congelado no se arranca con `start`:
 
@@ -302,94 +315,102 @@ Un nodo congelado no se arranca con `start`:
 Error response from daemon: cannot start a paused container, try unpause instead
 ```
 
-Para saber si un nodo está aislado, miramos quién está en la red (paso 7).
-
 ## 11. Pruebas a mano
 
-Empiezan con el cluster recién levantado y las variables del paso 8 puestas.
-Cada prueba deja el cluster como estaba, salvo donde se dice.
+Empiezan con el cluster recién levantado y el paso 8 hecho (alias y
+variables). Cada prueba deja el cluster como estaba, salvo donde se dice.
 
-Los IDs y los hashes que salen aquí son los nuestros: a cada uno le saldrán
-otros.
+Los **IDs de los archivos** salen distintos cada vez (son al azar). Para no
+copiarlos a mano, los guardamos en una variable al subir el archivo:
+`$nota = tagfs put ...`, y después usamos `$nota`.
+
+Los **nombres de los contenidos** en los stores, en cambio, salen siempre
+iguales, porque son el hash del texto: si escribimos el mismo texto, sale el
+mismo nombre, y va a los mismos nodos.
 
 ### Prueba 1. Todos los gateways ven lo mismo
 
 ```powershell
-"hola desde la prueba 1" | Out-File -Encoding ascii -NoNewline nota.txt
-& $tagfs put nota.txt -tags clase,distribuidos
-& $tagfs -gateways localhost:8110 list
-& $tagfs -gateways localhost:8150 list
-& $tagfs query "clase"
+Set-Content nota.txt "hola desde la prueba 1" -NoNewline
+$nota = tagfs put nota.txt -tags clase,distribuidos
+$nota
+tagfs list
+tagfs -gateways localhost:8150 list
+tagfs query clase
 ```
 
 ```
-b09b26855cb8d34d9b76f6fa6d8c0455
+ba367daac5a637704588ae65821d82b1
 ID                                NOMBRE    ETIQUETAS           VERSIÓN
-b09b26855cb8d34d9b76f6fa6d8c0455  nota.txt  clase,distribuidos  1
+ba367daac5a637704588ae65821d82b1  nota.txt  clase,distribuidos  1
 ```
 
-Da igual a qué gateway preguntemos: la ficha está en el meta y todos lo usan.
-Apuntamos el ID para las siguientes pruebas.
+`$nota` muestra el ID que se guardó. Los tres `list` y `query` muestran el
+mismo archivo: da igual a qué gateway preguntemos (`-gateways localhost:8150`
+obliga a preguntar al de node5), porque la ficha está en el meta y todos lo
+usan.
 
 ### Prueba 2. Cada contenido tiene tres copias
 
 ```powershell
-(Get-FileHash nota.txt -Algorithm SHA256).Hash.ToLower()
-foreach ($n in 1..5) { "node${n}: " + (docker exec node$n ls /data/store) }
+docker exec node1 ls /data/store
+docker exec node2 ls /data/store
+docker exec node3 ls /data/store
+docker exec node4 ls /data/store
+docker exec node5 ls /data/store
 ```
 
-```
-08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084
-node1: 08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084
-node2:
-node3: 08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084
-node4:
-node5: 08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084
-```
+El contenido de `nota.txt` se llama
+`08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084` (lo
+abreviamos `08be0804...`). Tiene que salir en **node1, node3 y node5**, y en
+node2 y node4 nada:
 
-Tiene que salir en exactamente tres nodos. Cuáles dependen del hash.
+```
+08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084     ← node1
+                                                                     ← node2 (vacío)
+08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084     ← node3
+                                                                     ← node4 (vacío)
+08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084     ← node5
+```
 
 ### Prueba 3. Con un nodo muerto se sigue leyendo y la copia se repone
 
-Matamos uno de los que tienen la copia (que no sea node1):
+Matamos node3, uno de los que tienen la copia. (Nunca node1: tiene el meta, y
+sin él no funciona nada.)
 
 ```powershell
 docker kill node3
-docker ps -a --format "table {{.Names}}\t{{.Status}}"
-& $tagfs list
-& $tagfs get b09b26855cb8d34d9b76f6fa6d8c0455 -o copia.txt
+docker ps -a
+tagfs get $nota -o copia.txt
 Get-Content copia.txt
 ```
 
+`docker ps -a` muestra node3 como `Exited (137)`, y el archivo se lee igual:
+
 ```
-node3     Exited (137) Less than a second ago
-...
 guardado en copia.txt (22 bytes, versión 1, etiquetas: clase,distribuidos)
 hola desde la prueba 1
 ```
 
-Esperamos unos 25 s (dos rondas de reparación) y miramos los stores vivos:
+Esperamos unos 25 s y miramos node4, que antes estaba vacío:
 
 ```powershell
-foreach ($n in 1,2,4,5) { "node${n}: " + (docker exec node$n ls /data/store) }
+docker exec node4 ls /data/store
 ```
 
 ```
-node1: 08be0804...
-node2:
-node4: 08be0804...
-node5: 08be0804...
+08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084
 ```
 
-Vuelve a haber tres copias vivas: la reparación puso una en node4. En los logs
-de algún nodo:
+Vuelve a haber tres copias vivas (node1, node4 y node5): la reparación puso
+una en node4. Lo dice el log de node1, que es quien hizo la copia:
 
 ```powershell
-foreach ($n in 1,2,4,5) { docker logs node$n 2>&1 | Select-String "copia reparada" }
+docker logs node1 2>&1 | Select-String reparada
 ```
 
 ```
-{"level":"INFO","msg":"copia reparada","process":"gateway","hash":"08be0804...","node":"node4"}
+{"time":"...","level":"INFO","msg":"copia reparada","process":"gateway","hash":"08be0804...","node":"node4"}
 ```
 
 No encendemos node3 todavía: lo usa la prueba 4.
@@ -398,83 +419,76 @@ No encendemos node3 todavía: lo usa la prueba 4.
 
 ```powershell
 docker start node3
-foreach ($n in 1..5) { "node${n}: " + (docker exec node$n ls /data/store) }
+docker exec node3 ls /data/store
+docker exec node4 ls /data/store
 ```
 
 Justo al volver hay cuatro copias: node3 conserva la suya (está en su volumen)
-y node4 tiene la que hizo la reparación:
+y node4 tiene la que hizo la reparación. Los dos muestran `08be0804...`.
 
-```
-node1: 08be0804...
-node2:
-node3: 08be0804...
-node4: 08be0804...
-node5: 08be0804...
-```
-
-En un minuto, más o menos, la limpieza quita la que sobra. node3 vuelve a ser
-uno de los tres que le tocan, así que la que sobra es la de node4:
-
-```
-node1: 08be0804...
-node2:
-node3: 08be0804...
-node4:
-node5: 08be0804...
-```
+Esperamos un minuto y miramos node4 otra vez:
 
 ```powershell
-foreach ($n in 1..5) { docker logs node$n 2>&1 | Select-String "sobrante" }
+docker exec node4 ls /data/store
+```
+
+Ya no sale nada: la limpieza quitó la que sobraba. node3 vuelve a ser uno de
+los tres que le tocan, así que la de más era la de node4. Lo dice el log de
+node3:
+
+```powershell
+docker logs node3 2>&1 | Select-String sobrante
 ```
 
 ```
-{"level":"INFO","msg":"copia sobrante borrada","process":"gateway","hash":"08be0804...","node":"node4"}
+{"time":"...","level":"INFO","msg":"copia sobrante borrada","process":"gateway","hash":"08be0804...","node":"node4"}
 ```
 
 ### Prueba 5. Un gateway congelado se salta, pero tarda
 
 ```powershell
 docker pause node2
-Measure-Command { & $tagfs -gateways localhost:8120,localhost:8130 list | Out-Host }
+tagfs -gateways localhost:8120,localhost:8130 list
 docker unpause node2
 ```
 
-El archivo sale igual, pero `TotalSeconds` da unos 41 s. Un nodo congelado
-acepta la conexión y no contesta, así que `tagfs` espera su límite (40 s) antes
-de pasar al siguiente.
+El `list` pregunta primero al gateway de node2 (`8120`), que está congelado, y
+después al de node3 (`8130`). El archivo sale, pero **tarda unos 40
+segundos** (a nosotros, 41): un nodo congelado acepta la conexión y no
+contesta, así que `tagfs` espera su límite antes de pasar al siguiente.
 
 ### Prueba 6. Un gateway aislado se salta enseguida
 
 ```powershell
 docker network disconnect tagfs node4
-docker network inspect tagfs -f "{{range .Containers}}{{.Name}} {{end}}"
-Measure-Command { & $tagfs -gateways localhost:8140,localhost:8150 list | Out-Host }
-& $tagfs -gateways localhost:8140 list
+docker network inspect tagfs | findstr Name
+tagfs -gateways localhost:8140,localhost:8150 list
+tagfs -gateways localhost:8140 list
 docker network connect tagfs node4
 ```
 
-node4 ya no sale en la red, y el `list` contra node4 y node5 tarda 0,1 s:
-al quedarse sin red, el puerto de node4 corta la conexión en el acto. Si solo le
-damos node4, falla:
+- En la red ya no sale node4.
+- El primer `list` (node4 y luego node5) sale **al instante**: el puerto de
+  node4 corta la conexión, y `tagfs` pasa enseguida al siguiente. A diferencia
+  de la prueba 5, el fallo se nota en el momento.
+- El segundo, solo con node4, falla:
 
 ```
 El sistema no está disponible ahora: ningún gateway dio una respuesta definitiva; el último:
 ServiceUnavailable: http://localhost:8140/files/list no respondió: Post "http://localhost:8140/files/list": EOF
 ```
 
-A diferencia de la prueba 5, aquí el fallo se nota en el momento.
-
 ### Prueba 7. Un disco borrado recupera sus copias
 
-Vaciamos el store de un nodo que tenga la copia, como si su disco se hubiera
-estropeado. El nodo sigue encendido:
+Vaciamos el store de node3, como si su disco se hubiera estropeado. El nodo
+sigue encendido:
 
 ```powershell
-docker exec node3 sh -c "rm -f /data/store/*"
+docker exec node3 sh -c "rm /data/store/*"
 docker exec node3 ls /data/store
 ```
 
-Sale vacío. Unos 25 s después vuelve a tener su copia:
+Sale vacío. Esperamos unos 25 s y volvemos a mirar:
 
 ```powershell
 docker exec node3 ls /data/store
@@ -487,29 +501,43 @@ docker exec node3 ls /data/store
 ### Prueba 8. Un contenido compartido no se borra mientras alguien lo use
 
 Si dos usuarios suben los mismos bytes, el store los guarda una sola vez.
-Subimos el mismo archivo con test01 y con test02, y test01 lo borra:
+Subimos el mismo archivo con test01 y con test02, y test01 borra el suyo:
 
 ```powershell
-"apuntes compartidos" | Out-File -Encoding ascii -NoNewline apuntes.txt
-(Get-FileHash apuntes.txt -Algorithm SHA256).Hash.ToLower()
-$env:TAGFS_USER = "test01"; $mio  = & $tagfs put apuntes.txt
-$env:TAGFS_USER = "test02"; $suyo = & $tagfs put apuntes.txt
-$env:TAGFS_USER = "test01"; & $tagfs delete $mio
+Set-Content apuntes.txt "apuntes compartidos" -NoNewline
+$env:TAGFS_USER = "test01"
+$apuntes1 = tagfs put apuntes.txt
+$env:TAGFS_USER = "test02"
+$apuntes2 = tagfs put apuntes.txt
+$env:TAGFS_USER = "test01"
+tagfs delete $apuntes1
 ```
 
 ```
-cd7daafc71ec672ffbfbc239fae871fb56335cf7a42d21c1d5d2a3cd3bdba57c
-85ac2c22a20111a9b59bca0160db4d90 eliminado (versión 2)
+dddc0d639f7733cc0be4a89771161416 eliminado (versión 2)
 ```
 
-Pasado más de un minuto, el contenido sigue en sus tres nodos y test02 lo lee:
+El contenido de `apuntes.txt` se llama `cd7daafc71ec672ffbfbc239fae871fb56335cf7a42d21c1d5d2a3cd3bdba57c`
+(`cd7daafc...`) y va a **node1, node3 y node4**. Esperamos un minuto y medio
+(más que el margen de la limpieza) y miramos:
 
 ```powershell
-foreach ($n in 1..5) { "node${n}: " + (docker exec node$n ls /data/store) }
-$env:TAGFS_USER = "test02"; & $tagfs get $suyo -o leido.txt; Get-Content leido.txt
+docker exec node1 ls /data/store
+docker exec node3 ls /data/store
+docker exec node4 ls /data/store
+```
+
+Los tres siguen teniendo `cd7daafc...` (node1 y node3 tienen también
+`08be0804...`, el de `nota.txt`). Y test02 lo lee:
+
+```powershell
+$env:TAGFS_USER = "test02"
+tagfs get $apuntes2 -o leido.txt
+Get-Content leido.txt
 ```
 
 ```
+guardado en leido.txt (19 bytes, versión 1, etiquetas: )
 apuntes compartidos
 ```
 
@@ -519,82 +547,75 @@ Ahora borramos el de la prueba 1:
 
 ```powershell
 $env:TAGFS_USER = "test01"
-& $tagfs delete b09b26855cb8d34d9b76f6fa6d8c0455
-& $tagfs list
+tagfs delete $nota
+tagfs list
 ```
 
 ```
-b09b26855cb8d34d9b76f6fa6d8c0455 eliminado (versión 2)
+ba367daac5a637704588ae65821d82b1 eliminado (versión 2)
 no tienes archivos
 ```
 
 Los bytes no desaparecen en el momento: la limpieza espera 30 s
-(`ORPHAN_GRACE`) por si fuera un put que aún no ha terminado. Pasado algo más de
-un minuto, `08be0804...` ya no está en ningún store:
+(`ORPHAN_GRACE`) por si fuera un put que aún no ha terminado. Esperamos unos
+dos minutos y miramos los cinco:
 
 ```powershell
-foreach ($n in 1..5) { "node${n}: " + (docker exec node$n ls /data/store) }
+docker exec node1 ls /data/store
+docker exec node2 ls /data/store
+docker exec node3 ls /data/store
+docker exec node4 ls /data/store
+docker exec node5 ls /data/store
 ```
 
-```
-node1: cd7daafc...
-node2:
-node3: cd7daafc...
-node4: cd7daafc...
-node5:
-```
+`08be0804...` ya no está en ninguno. Solo queda `cd7daafc...` en node1, node3
+y node4: el contenido compartido de la prueba 8, que test02 todavía usa.
 
-Solo queda el contenido compartido de la prueba 8.
+(Puede pasar que `08be0804...` desaparezca y vuelva a salir un momento: si en
+una ronda algún nodo tarda en contestar, la reparación puede copiarlo otra vez
+antes de que la limpieza termine. En la siguiente ronda se borra. A nosotros
+nos pasó una vez y a los dos minutos ya no estaba.)
 
 ### Prueba 10. Sin meta no se borra nada
 
-test02 borra su archivo y, antes de que pase el margen, congelamos node1:
+test02 borra su archivo y congelamos node1, que tiene el meta:
 
 ```powershell
 $env:TAGFS_USER = "test02"
-$env:TAGFS_GATEWAYS = "localhost:8120,localhost:8130,localhost:8140,localhost:8150"
-& $tagfs delete $suyo
+tagfs -gateways localhost:8120 delete $apuntes2
 docker pause node1
 ```
 
-(Sacamos node1 de la lista de gateways para que `tagfs` no se quede esperando
-en él.)
+(`-gateways localhost:8120` hace que el `delete` vaya al gateway de node2: si
+fuera primero a node1, recién congelado, `tagfs` se quedaría 40 s esperando.)
 
-Pasado más de un minuto, el contenido sigue ahí. Los demás nodos no saben qué
-está en uso, así que no se atreven a borrar:
+Esperamos algo más de un minuto. El contenido sigue ahí, porque los demás
+nodos no pueden preguntar al meta qué está en uso y no se atreven a borrar:
 
 ```powershell
-foreach ($n in 2..5) { "node${n}: " + (docker exec node$n ls /data/store) }
+docker exec node2 ls /data/store
+docker exec node3 ls /data/store
+docker exec node4 ls /data/store
 docker logs node2 2>&1 | Select-String "no se borra nada"
 ```
 
+node3 y node4 siguen con `cd7daafc...`, y el log dice:
+
 ```
-node2: cd7daafc...
-node3: cd7daafc...
-node4: cd7daafc...
-node5:
-{"level":"WARN","msg":"limpieza: no se borra nada en esta ronda","process":"gateway","error":"el meta no dijo qué contenidos están en uso: ..."}
+{"time":"...","level":"WARN","msg":"limpieza: no se borra nada en esta ronda","process":"gateway","error":"el meta no dijo qué contenidos están en uso: ..."}
 ```
 
-(Puede aparecer una copia en un nodo nuevo, aquí node2: con node1 congelado, la
-reparación repone la suya en otro sitio. Lo que no puede pasar es que falte
-alguna.)
+(Puede aparecer también en node2: con node1 congelado, la reparación repone su
+copia en otro nodo. Lo que no puede pasar es que falte alguna.)
 
-Descongelamos node1 y, en algo más de un minuto, el contenido desaparece de
-todos:
+Descongelamos node1:
 
 ```powershell
 docker unpause node1
-$env:TAGFS_GATEWAYS = "localhost:8110,localhost:8120,localhost:8130,localhost:8140,localhost:8150"
 ```
 
-```
-node1:
-node2:
-node3:
-node4:
-node5:
-```
+Esperamos un minuto y medio y miramos los cinco stores (como en la prueba 9):
+ya están todos vacíos.
 
 ### Lo que solo cubren las pruebas automáticas
 
@@ -638,6 +659,7 @@ docker network ls
 | `Conflict. The container name "/node1" is already in use` | quedó un cluster de antes | paso 12 |
 | `network with name tagfs already exists` | quedó la red de antes | `docker network rm tagfs` |
 | `Bind for 0.0.0.0:8110 failed: port is already allocated` | otro contenedor o programa usa ese puerto | `docker ps -a` y borrar el que lo tenga |
+| `Ports are not available: ... listen tcp4 0.0.0.0:8120: bind: An attempt was made to access a socket in a way forbidden by its access permissions`, y los nodos se quedan en `Created` | Windows reservó un rango de puertos que incluye los nuestros. Lo cambia al reiniciar, así que un día funciona y otro no. Se ve con `netsh int ipv4 show excludedportrange protocol=tcp` (por ejemplo, `8081 8180`) | en una PowerShell **como administrador**: `net stop winnat; net start winnat`. Después, paso 12 y empezar de nuevo |
 | `tagfs` dice que no hay gateway en `localhost:8100` | falta `TAGFS_GATEWAYS` | paso 8 |
 | `cannot start a paused container` | se usó `start` en un nodo congelado | `docker unpause` |
 | `invalid spec: :/etc/tagfs/users.json:ro: empty section between colons` | `$users` no está definida en esta terminal (se abrió otra, o se saltó el paso 4) | paso 4, desde la raíz del repositorio |

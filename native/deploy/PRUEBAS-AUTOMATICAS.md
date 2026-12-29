@@ -90,11 +90,29 @@ docker run -d --name node5 --hostname node5 --network tagfs `
 Comprobamos que los cinco están `Up`:
 
 ```powershell
-docker ps --format "table {{.Names}}\t{{.Status}}"
+docker ps
 ```
 
 Las variables tienen que ser exactamente estas: las pruebas esperan, por
 ejemplo, que la reparación pase cada 10 s y la limpieza cada 15 s.
+
+Si algún `docker run` dice `Ports are not available ... forbidden by its access
+permissions` y los nodos se quedan en `Created` en vez de `Up`, Windows reservó
+un rango de puertos que incluye los nuestros (lo cambia al reiniciar). Se ve
+con:
+
+```powershell
+netsh int ipv4 show excludedportrange protocol=tcp
+```
+
+Si sale un rango que incluye 8110-8150 (por ejemplo, `8081 8180`), se arregla
+en una PowerShell abierta como administrador:
+
+```powershell
+net stop winnat; net start winnat
+```
+
+Después se borra lo creado (paso 3) y se empieza otra vez.
 
 ## 2. Ejecutar las pruebas
 
