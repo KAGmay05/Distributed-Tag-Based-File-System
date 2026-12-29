@@ -15,8 +15,9 @@
 #
 #   docker compose run --rm client check
 #
-# Mientras Raft no replique meta, solo node1 lo arranca y los demás lo usan
-# por la red: si node1 cae, el sistema no puede crear ni buscar archivos.
+# Cada nodo tiene una réplica de meta y las 5 se ponen de acuerdo con Raft: el
+# sistema sigue creando y buscando archivos con dos nodos caídos. El log de
+# Raft de cada nodo se guarda en su volumen, en /data/raft.
 
 name: tagfs
 
@@ -35,7 +36,10 @@ x-node: &node
 
 x-env: &env
   STORES: node1=http://node1:8101,node2=http://node2:8101,node3=http://node3:8101,node4=http://node4:8101,node5=http://node5:8101
-  META_URL: http://node1:8102
+  RUN_META: "1"
+  # Las réplicas de meta. Cada gateway las usa todas, empezando por la de su
+  # nodo, y busca entre ellas al líder.
+  META_PEERS: node1=http://node1:8102,node2=http://node2:8102,node3=http://node3:8102,node4=http://node4:8102,node5=http://node5:8102
   COPIES: "3"
   # Cada 10 s, cada nodo revisa qué contenidos tienen menos de 3 copias y
   # repone las que le tocan (A7).
@@ -53,7 +57,6 @@ services:
     environment:
       <<: *env
       NODE_NAME: node1
-      RUN_META: "1"
     ports: ["8110:8100"]
     volumes:
       - ../../tests/native/users.json:/etc/tagfs/users.json:ro

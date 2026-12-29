@@ -32,8 +32,9 @@ COPY --from=build /out/ /usr/local/bin/
 COPY deploy/node.sh /usr/local/bin/node.sh
 
 USER tagfs
-# Los contenidos del store se guardan aquí. Docker la monta como volumen para
-# que sobrevivan aunque el contenedor se borre.
+# Los contenidos del store (/data/store) y el log de Raft de meta (/data/raft)
+# se guardan aquí. Docker la monta como volumen para que sobrevivan aunque el
+# contenedor se borre.
 VOLUME /data
 # 8100 gateway, 8101 store, 8102 meta.
 EXPOSE 8100 8101 8102
