@@ -46,16 +46,59 @@ func (n *localNetwork) disconnect(id string) {
 	delete(n.inboxes, id)
 }
 
+type wiring interface {
+	transportFor(id string) Transport
+	attach(id string, r *Runner, t Transport) (detach func())
+}
+
+func newLocalNetwork(*testing.T) wiring {
+	return &localNetwork{inboxes: make(map[string]chan Message)}
+}
+
+func (n *localNetwork) transportFor(string) Transport {
+	return n
+}
+
+func (n *localNetwork) attach(id string, r *Runner, _ Transport) func() {
+	inbox := n.connect(id)
+	ctx, cancel := context.WithCancel(context.Background())
+	listening := make(chan struct{})
+	go func() {
+		defer close(listening)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case m := <-inbox:
+				r.Step([]Message{m})
+			}
+		}
+	}()
+	return func() {
+		n.disconnect(id)
+		cancel()
+		<-listening
+	}
+}
+
+var wirings = []struct {
+	name string
+	make func(*testing.T) wiring
+}{
+	{"en memoria", newLocalNetwork},
+	{"por HTTP", newHTTPNetwork},
+}
+
 type runningNode struct {
-	runner    *Runner
-	cancel    func()
-	done      chan error
-	listening chan struct{}
+	runner *Runner
+	cancel func()
+	done   chan error
+	detach func()
 }
 
 type testCluster struct {
 	t        *testing.T
-	net      *localNetwork
+	wires    wiring
 	mu       sync.Mutex
 	storages map[string]Storage
 	running  map[string]*runningNode
@@ -63,11 +106,11 @@ type testCluster struct {
 	seed     uint64
 }
 
-func newTestCluster(t *testing.T, onDisk bool) *testCluster {
+func newTestCluster(t *testing.T, onDisk bool, wires wiring) *testCluster {
 	t.Helper()
 	c := &testCluster{
 		t:        t,
-		net:      &localNetwork{inboxes: make(map[string]chan Message)},
+		wires:    wires,
 		storages: make(map[string]Storage),
 		running:  make(map[string]*runningNode),
 		applied:  make(map[string][]Entry),
@@ -110,7 +153,8 @@ func (c *testCluster) run(id string, node *Node, tick time.Duration) {
 	c.mu.Lock()
 	c.applied[id] = nil
 	c.mu.Unlock()
-	runner, err := NewRunner(node, c.net, func(e Entry) {
+	transport := c.wires.transportFor(id)
+	runner, err := NewRunner(node, transport, func(e Entry) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.applied[id] = append(c.applied[id], e)
@@ -118,22 +162,11 @@ func (c *testCluster) run(id string, node *Node, tick time.Duration) {
 	if err != nil {
 		c.t.Fatalf("NewRunner(%s): %v", id, err)
 	}
+	detach := c.wires.attach(id, runner, transport)
 	ctx, cancel := context.WithCancel(context.Background())
-	inbox := c.net.connect(id)
-	done, listening := make(chan error, 1), make(chan struct{})
+	done := make(chan error, 1)
 	go func() { done <- runner.Run(ctx) }()
-	go func() {
-		defer close(listening)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case m := <-inbox:
-				runner.Step([]Message{m})
-			}
-		}
-	}()
-	c.running[id] = &runningNode{runner: runner, cancel: cancel, done: done, listening: listening}
+	c.running[id] = &runningNode{runner: runner, cancel: cancel, done: done, detach: detach}
 }
 
 func (c *testCluster) startAll() {
@@ -145,7 +178,7 @@ func (c *testCluster) startAll() {
 func (c *testCluster) stop(id string) {
 	c.t.Helper()
 	n := c.running[id]
-	c.net.disconnect(id)
+	n.detach()
 	n.cancel()
 	select {
 	case err := <-n.done:
@@ -155,7 +188,6 @@ func (c *testCluster) stop(id string) {
 	case <-time.After(5 * time.Second):
 		c.t.Fatalf("Run de %s no acabó al cancelarlo", id)
 	}
-	<-n.listening
 	delete(c.running, id)
 }
 
@@ -297,37 +329,45 @@ func TestNewRunnerNeedsEveryPart(t *testing.T) {
 }
 
 func TestFiveRunnersApplyTheSameCommandsInTheSameOrder(t *testing.T) {
-	c := newTestCluster(t, false)
-	c.startAll()
-	commands := commandsFrom("c", 0, 30)
-	for _, command := range commands {
-		c.commit(command)
+	for _, w := range wirings {
+		t.Run(w.name, func(t *testing.T) {
+			c := newTestCluster(t, false, w.make(t))
+			c.startAll()
+			commands := commandsFrom("c", 0, 30)
+			for _, command := range commands {
+				c.commit(command)
+			}
+			for _, id := range ids {
+				c.waitUntilApplied(id, commands...)
+			}
+			c.checkSameApplied(ids[0], ids[1:]...)
+		})
 	}
-	for _, id := range ids {
-		c.waitUntilApplied(id, commands...)
-	}
-	c.checkSameApplied(ids[0], ids[1:]...)
 }
 
 func TestACommandIsAppliedWithoutWaitingForATick(t *testing.T) {
-	nodes := newCluster(t, 1)
-	leader, _ := electWithoutLosses(t, nodes, 1)
-	c := newTestCluster(t, false)
-	for _, id := range ids {
-		c.run(id, nodes[id], time.Hour)
-	}
+	for _, w := range wirings {
+		t.Run(w.name, func(t *testing.T) {
+			nodes := newCluster(t, 1)
+			leader, _ := electWithoutLosses(t, nodes, 1)
+			c := newTestCluster(t, false, w.make(t))
+			for _, id := range ids {
+				c.run(id, nodes[id], time.Hour)
+			}
 
-	if _, err := c.running[leader].runner.Propose([]byte("a")); err != nil {
-		t.Fatalf("Propose(a): %v", err)
+			if _, err := c.running[leader].runner.Propose([]byte("a")); err != nil {
+				t.Fatalf("Propose(a): %v", err)
+			}
+			c.waitUntilApplied(leader, "a")
+			if _, err := c.running[leader].runner.Propose([]byte("b")); err != nil {
+				t.Fatalf("Propose(b): %v", err)
+			}
+			for _, id := range ids {
+				c.waitUntilApplied(id, "a")
+			}
+			c.checkSameApplied(leader, ids...)
+		})
 	}
-	c.waitUntilApplied(leader, "a")
-	if _, err := c.running[leader].runner.Propose([]byte("b")); err != nil {
-		t.Fatalf("Propose(b): %v", err)
-	}
-	for _, id := range ids {
-		c.waitUntilApplied(id, "a")
-	}
-	c.checkSameApplied(leader, ids...)
 }
 
 func TestApplyRunsOutsideTheLockSoTheNodeKeepsWorking(t *testing.T) {
@@ -393,32 +433,36 @@ func TestApplyRunsOutsideTheLockSoTheNodeKeepsWorking(t *testing.T) {
 }
 
 func TestWithTwoRunnersDownTheOtherThreeKeepCommittingAndTheTwoCatchUp(t *testing.T) {
-	c := newTestCluster(t, true)
-	c.startAll()
-	c.commit("antes")
+	for _, w := range wirings {
+		t.Run(w.name, func(t *testing.T) {
+			c := newTestCluster(t, true, w.make(t))
+			c.startAll()
+			c.commit("antes")
 
-	leader := c.waitForLeader()
-	other := ids[0]
-	if other == leader {
-		other = ids[1]
-	}
-	c.stop(leader)
-	c.stop(other)
-	commands := commandsFrom("sin-dos-", 0, 10)
-	for _, command := range commands {
-		c.commit(command)
-	}
+			leader := c.waitForLeader()
+			other := ids[0]
+			if other == leader {
+				other = ids[1]
+			}
+			c.stop(leader)
+			c.stop(other)
+			commands := commandsFrom("sin-dos-", 0, 10)
+			for _, command := range commands {
+				c.commit(command)
+			}
 
-	c.start(leader)
-	c.start(other)
-	for _, id := range []string{leader, other} {
-		c.waitUntilApplied(id, append([]string{"antes"}, commands...)...)
+			c.start(leader)
+			c.start(other)
+			for _, id := range []string{leader, other} {
+				c.waitUntilApplied(id, append([]string{"antes"}, commands...)...)
+			}
+			c.checkSameApplied(c.waitForLeader(), ids...)
+		})
 	}
-	c.checkSameApplied(c.waitForLeader(), ids...)
 }
 
 func TestARestartedRunnerAppliesItsWholeLogAgainFromTheStart(t *testing.T) {
-	c := newTestCluster(t, true)
+	c := newTestCluster(t, true, newLocalNetwork(t))
 	c.startAll()
 	commands := commandsFrom("c", 0, 5)
 	for _, command := range commands {
