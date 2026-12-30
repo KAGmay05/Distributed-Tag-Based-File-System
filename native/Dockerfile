@@ -1,4 +1,6 @@
-# Imagen de un nodo del sistema: los programas store, meta, gateway y tagfs.
+# Imagen de un nodo del sistema: los programas store, meta y gateway, y el
+# script node.sh que los arranca. El cliente tiene su propia imagen
+# (Dockerfile.client).
 #
 # Se construye desde la carpeta native:
 #
@@ -19,7 +21,7 @@ RUN go mod download
 COPY . .
 # CGO_ENABLED=0: programas que no dependen de librerías de C del sistema.
 # -trimpath: no guarda dentro las rutas de la máquina donde se compiló.
-RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/store ./cmd/meta ./cmd/gateway ./cmd/tagfs
+RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/store ./cmd/meta ./cmd/gateway
 
 # --- Etapa 2: la imagen que se usa -------------------------------------------
 FROM alpine:3.21

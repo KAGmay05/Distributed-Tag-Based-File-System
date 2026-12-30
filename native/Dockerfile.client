@@ -1,0 +1,19 @@
+# Imagen del cliente: solo el programa tagfs. Sirve para usar el sistema desde
+# dentro de la red de los nodos, llamándolos por su nombre (node1:8100...).
+#
+# Se construye desde la carpeta native:
+#
+#	docker build -t tagfs-client -f Dockerfile.client .
+
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/tagfs ./cmd/tagfs
+
+FROM alpine:3.21
+RUN adduser -D -H -u 10001 tagfs
+COPY --from=build /out/tagfs /usr/local/bin/tagfs
+USER tagfs
+ENTRYPOINT ["tagfs"]
