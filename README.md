@@ -5,7 +5,12 @@ expresiones booleanas. Los metadatos de cada archivo son la fuente de verdad y
 el índice de etiquetas se deriva de ellos. Los bytes se identifican por su
 SHA-256 y se replican en varios nodos elegidos con hashing consistente.
 
-Este repositorio es la Fase 1: un prototipo pequeño sobre Ray para entender el
+**La versión final, en Go y sin Ray, está en [`native/`](native/).**
+
+- [Informe de arquitectura](INFORME.md)
+- [Cómo levantar los cinco nodos con Docker](native/deploy/README.md)
+
+El resto de este README describe la Fase 1: un prototipo pequeño sobre Ray para entender el
 dominio, fijar el contrato externo y averiguar qué mecanismos distribuidos
 tendrá que construir la versión nativa. Todo el estado vive en memoria.
 
