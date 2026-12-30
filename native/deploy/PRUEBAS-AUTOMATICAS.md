@@ -5,7 +5,7 @@ nada. Nosotros levantamos los 5 nodos con `docker run`, ellas provocan los
 fallos (`docker kill`, `pause`, `network disconnect`) y deshacen cada uno al
 terminar, y al final nosotros bajamos el cluster.
 
-Son 23 pruebas y tardan unos 16 minutos. Los comandos son de PowerShell, desde
+Son 25 pruebas y tardan unos 16 minutos. Los comandos son de PowerShell, desde
 la raíz del repositorio y en la misma terminal. Cada paso está explicado con
 detalle en [README.md](README.md).
 
@@ -27,17 +27,18 @@ docker volume create node5-data
 
 $users  = "$PWD\tests\native\users.json"
 $stores = "node1=http://node1:8101,node2=http://node2:8101,node3=http://node3:8101,node4=http://node4:8101,node5=http://node5:8101"
+$metas  = "node1=http://node1:8102,node2=http://node2:8102,node3=http://node3:8102,node4=http://node4:8102,node5=http://node5:8102"
 ```
 
-node1, el único con meta:
+Los cinco nodos son iguales, cada uno con su réplica de meta. node1:
 
 ```powershell
 docker run -d --name node1 --hostname node1 --network tagfs `
   -p 8110:8100 `
   -v node1-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
-  -e NODE_NAME=node1 -e RUN_META=1 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e NODE_NAME=node1 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -51,7 +52,7 @@ docker run -d --name node2 --hostname node2 --network tagfs `
   -v node2-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
   -e NODE_NAME=node2 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -61,7 +62,7 @@ docker run -d --name node3 --hostname node3 --network tagfs `
   -v node3-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
   -e NODE_NAME=node3 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -71,7 +72,7 @@ docker run -d --name node4 --hostname node4 --network tagfs `
   -v node4-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
   -e NODE_NAME=node4 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -81,7 +82,7 @@ docker run -d --name node5 --hostname node5 --network tagfs `
   -v node5-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
   -e NODE_NAME=node5 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -121,7 +122,7 @@ $env:TAGFS_DOCKER = "manual"
 python -m pytest tests/native/test_docker_manual.py -v
 ```
 
-Sin `TAGFS_DOCKER=manual` las 23 salen como `skipped`: así no se ejecutan sin
+Sin `TAGFS_DOCKER=manual` las 25 salen como `skipped`: así no se ejecutan sin
 querer con el resto de pruebas.
 
 Antes de la primera prueba se revisa el cluster. Si algo no cuadra, se para
@@ -140,7 +141,7 @@ stores estén vacíos.
 Si todo va bien, al final:
 
 ```
-======================= 23 passed in 922.10s (0:15:22) ========================
+======================= 25 passed in ... (0:16:...) ========================
 ```
 
 Mientras corren no hay que tocar los contenedores. Las pruebas matan, congelan

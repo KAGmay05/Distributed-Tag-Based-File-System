@@ -16,7 +16,12 @@ Cada nodo es un contenedor con tres programas:
 |---|---|---|
 | gateway | 8100 | recibe las peticiones de los clientes; repara y limpia cada cierto tiempo |
 | store | 8101 | guarda los bytes de los archivos en `/data/store`, con su hash como nombre |
-| meta | 8102 | guarda las fichas (nombre, etiquetas, versión). **Solo en node1** |
+| meta | 8102 | guarda las fichas (nombre, etiquetas, versión). Hay una réplica en cada nodo y se ponen de acuerdo con Raft; el log va en `/data/raft` |
+
+Una de las cinco réplicas de meta es el **líder**, que es quien atiende. Si cae,
+las demás eligen otro en unos segundos. Hacen falta 3 réplicas encendidas (la
+mayoría de 5), así que el sistema aguanta **dos nodos caídos**, sean los que
+sean.
 
 Los cinco contenedores van en una red propia, `tagfs`, donde se encuentran por
 su nombre (`node1`, `node2`...). Desde Windows solo se publica el gateway de
@@ -81,25 +86,29 @@ docker volume create node5-data
 ```powershell
 $users  = "$PWD\tests\native\users.json"
 $stores = "node1=http://node1:8101,node2=http://node2:8101,node3=http://node3:8101,node4=http://node4:8101,node5=http://node5:8101"
+$metas  = "node1=http://node1:8102,node2=http://node2:8102,node3=http://node3:8102,node4=http://node4:8102,node5=http://node5:8102"
 ```
 
 - `$users` es el archivo con los usuarios de prueba (`test01` a `test40`, todos
   con contraseña `test`). Se monta en cada nodo en `/etc/tagfs/users.json`.
 - `$stores` es la lista de todos los stores: cada gateway la necesita para saber
   dónde puede guardar copias.
+- `$metas` es la lista de todas las réplicas de meta. Cada réplica la necesita
+  para hablar con las demás, y cada gateway, para encontrar al líder.
 
 ## 5. Encender node1
 
-node1 va primero porque es el único con meta (`RUN_META=1`). Los demás le
-preguntan a él.
+Los cinco nodos son iguales y se pueden encender en cualquier orden. Empezamos
+por node1. Hasta que haya 3 encendidos no hay mayoría de réplicas de meta, y
+todavía no se pueden crear ni buscar archivos.
 
 ```powershell
 docker run -d --name node1 --hostname node1 --network tagfs `
   -p 8110:8100 `
   -v node1-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
-  -e NODE_NAME=node1 -e RUN_META=1 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e NODE_NAME=node1 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -116,8 +125,8 @@ Qué hace cada opción:
 | `-v node1-data:/data` | sus datos van al volumen del paso 3 |
 | `-v "${users}:..."` | el archivo de usuarios, de solo lectura (`:ro`) |
 | `NODE_NAME` | cómo se llama este nodo dentro de `STORES` |
-| `RUN_META=1` | arranca también el meta |
-| `META_URL` | dónde está el meta |
+| `RUN_META=1` | arranca también una réplica de meta |
+| `META_PEERS` | las cinco réplicas de meta, esta incluida |
 | `COPIES=3` | cuántas copias de cada contenido |
 | `REPAIR_EVERY=10s` | cada cuánto busca copias que falten |
 | `CLEANUP_EVERY=15s` | cada cuánto busca copias que sobren |
@@ -134,20 +143,23 @@ docker logs node1
 ```
 
 ```
-nodo node1 arrancando (meta aquí: 1, meta en: http://node1:8102)
-{"level":"INFO","msg":"meta escuchando","process":"meta","addr":":8102"}
+nodo node1 arrancando (meta aquí: 1, meta en: http://node1:8102,http://node2:8102,...)
+{"level":"INFO","msg":"meta escuchando","process":"meta","addr":":8102","id":"node1","replicas":5,"data":"/data/raft"}
 {"level":"INFO","msg":"store escuchando","process":"store","addr":":8101","data":"/data/store"}
 {"level":"INFO","msg":"limpieza activada","process":"gateway","node":"node1","every":"15s","orphan_grace":"30s"}
 {"level":"INFO","msg":"reparación activada","process":"gateway","node":"node1","every":"10s"}
-{"level":"INFO","msg":"gateway escuchando","process":"gateway","addr":":8100","meta":"http://node1:8102",...,"copies":3}
+{"level":"INFO","msg":"gateway escuchando","process":"gateway","addr":":8100","meta":"http://node1:8102,http://node2:8102,...",...,"copies":3}
 ```
 
 (Quitamos el campo `time` de cada línea para que se lea mejor.)
 
+Mientras falten nodos por encender salen también avisos como `raft: los mensajes
+no llegan a un compañero`. Es normal: node1 intenta hablar con réplicas que aún
+no existen. Cuando arrancan sale `los mensajes vuelven a llegar`.
+
 ## 6. Encender node2 a node5
 
-Igual que node1, pero sin `RUN_META` y cada uno con su nombre, su puerto y su
-volumen:
+Igual que node1, cada uno con su nombre, su puerto y su volumen:
 
 ```powershell
 docker run -d --name node2 --hostname node2 --network tagfs `
@@ -155,7 +167,7 @@ docker run -d --name node2 --hostname node2 --network tagfs `
   -v node2-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
   -e NODE_NAME=node2 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -167,7 +179,7 @@ docker run -d --name node3 --hostname node3 --network tagfs `
   -v node3-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
   -e NODE_NAME=node3 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -179,7 +191,7 @@ docker run -d --name node4 --hostname node4 --network tagfs `
   -v node4-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
   -e NODE_NAME=node4 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -191,7 +203,7 @@ docker run -d --name node5 --hostname node5 --network tagfs `
   -v node5-data:/data `
   -v "${users}:/etc/tagfs/users.json:ro" `
   -e NODE_NAME=node5 `
-  -e STORES=$stores -e META_URL=http://node1:8102 `
+  -e STORES=$stores -e RUN_META=1 -e META_PEERS=$metas `
   -e COPIES=3 -e REPAIR_EVERY=10s -e CLEANUP_EVERY=15s -e ORPHAN_GRACE=30s `
   --restart no --stop-timeout 10 `
   tagfs-node
@@ -347,8 +359,8 @@ ba367daac5a637704588ae65821d82b1  nota.txt  clase,distribuidos  1
 
 `$nota` muestra el ID que se guardó. Los tres `list` y `query` muestran el
 mismo archivo: da igual a qué gateway preguntemos (`-gateways localhost:8150`
-obliga a preguntar al de node5), porque la ficha está en el meta y todos lo
-usan.
+obliga a preguntar al de node5), porque todos los gateways buscan al líder de
+meta y le preguntan a él.
 
 ### Prueba 2. Cada contenido tiene tres copias
 
@@ -375,8 +387,8 @@ node2 y node4 nada:
 
 ### Prueba 3. Con un nodo muerto se sigue leyendo y la copia se repone
 
-Matamos node3, uno de los que tienen la copia. (Nunca node1: tiene el meta, y
-sin él no funciona nada.)
+Matamos node3, uno de los que tienen la copia. (Vale cualquier nodo, también el
+del líder de meta: la prueba 11 lo comprueba con dos a la vez.)
 
 ```powershell
 docker kill node3
@@ -576,27 +588,29 @@ una ronda algún nodo tarda en contestar, la reparación puede copiarlo otra vez
 antes de que la limpieza termine. En la siguiente ronda se borra. A nosotros
 nos pasó una vez y a los dos minutos ya no estaba.)
 
-### Prueba 10. Sin meta no se borra nada
+### Prueba 10. Sin mayoría de meta no se borra nada
 
-test02 borra su archivo y congelamos node1, que tiene el meta:
+test02 borra su archivo y congelamos tres nodos. Quedan node3 y node4, que
+tienen el contenido, pero dos réplicas de meta de cinco no son mayoría:
 
 ```powershell
 $env:TAGFS_USER = "test02"
-tagfs -gateways localhost:8120 delete $apuntes2
-docker pause node1
+tagfs delete $apuntes2
+docker pause node1 node2 node5
+tagfs -gateways localhost:8130,localhost:8140 list
 ```
 
-(`-gateways localhost:8120` hace que el `delete` vaya al gateway de node2: si
-fuera primero a node1, recién congelado, `tagfs` se quedaría 40 s esperando.)
+El `list` tarda un poco y falla con `El sistema no está disponible ahora`. Es a
+propósito: sin mayoría, el meta no puede saber si lo que tiene está al día, y
+prefiere no contestar a dar datos viejos.
 
-Esperamos algo más de un minuto. El contenido sigue ahí, porque los demás
-nodos no pueden preguntar al meta qué está en uso y no se atreven a borrar:
+Esperamos algo más de un minuto. El contenido sigue ahí, porque los gateways no
+pueden preguntar al meta qué está en uso y no se atreven a borrar:
 
 ```powershell
-docker exec node2 ls /data/store
 docker exec node3 ls /data/store
 docker exec node4 ls /data/store
-docker logs node2 2>&1 | Select-String "no se borra nada"
+docker logs node3 2>&1 | Select-String "no se borra nada"
 ```
 
 node3 y node4 siguen con `cd7daafc...`, y el log dice:
@@ -605,17 +619,59 @@ node3 y node4 siguen con `cd7daafc...`, y el log dice:
 {"time":"...","level":"WARN","msg":"limpieza: no se borra nada en esta ronda","process":"gateway","error":"el meta no dijo qué contenidos están en uso: ..."}
 ```
 
-(Puede aparecer también en node2: con node1 congelado, la reparación repone su
-copia en otro nodo. Lo que no puede pasar es que falte alguna.)
-
-Descongelamos node1:
+Descongelamos los tres:
 
 ```powershell
-docker unpause node1
+docker unpause node1 node2 node5
 ```
 
 Esperamos un minuto y medio y miramos los cinco stores (como en la prueba 9):
 ya están todos vacíos.
+
+### Prueba 11. Con dos nodos muertos todo sigue funcionando
+
+```powershell
+$env:TAGFS_USER = "test01"
+Set-Content raft.txt "hola desde la prueba 11" -NoNewline
+$raft = tagfs put raft.txt -tags antes
+docker kill node1 node2
+tagfs query antes
+tagfs get $raft -o copia.txt
+$raft2 = tagfs put raft.txt -tags despues
+tagfs list
+```
+
+Todo contesta igual que con los cinco. Si uno de los dos era el líder de meta,
+la primera orden puede tardar unos segundos más, mientras las otras tres
+réplicas eligen otro. El `list` enseña los dos archivos.
+
+Encendemos los dos y preguntamos al gateway de node1:
+
+```powershell
+docker start node1 node2
+tagfs -gateways localhost:8110 list
+```
+
+Salen los dos archivos, también el que se subió mientras node1 estaba muerto.
+
+### Prueba 12. Las fichas sobreviven a un apagón de los cinco nodos
+
+```powershell
+docker kill node1 node2 node3 node4 node5
+docker start node1 node2 node3 node4 node5
+tagfs list
+```
+
+Siguen los dos archivos de la prueba 11: las fichas están en el log de Raft de
+cada nodo, dentro de su volumen. Si se escribe `list` demasiado pronto y dice
+que el sistema no está disponible, se repite a los pocos segundos.
+
+Limpiamos:
+
+```powershell
+tagfs delete $raft
+tagfs delete $raft2
+```
 
 ### Lo que solo cubren las pruebas automáticas
 
@@ -629,7 +685,8 @@ cubren `tests/native/test_docker_manual.py` y `test_docker_auto.py`:
 - una copia de más no se borra mientras una de las buenas esté dañada;
 - un huérfano que no se puede leer no se borra;
 - un borrado que falla se reintenta;
-- si el meta se reinicia vacío, la limpieza no lo borra todo.
+- si el meta pierde el disco en los cinco nodos y vuelve vacío, la limpieza no
+  lo borra todo.
 
 ## 12. Apagar y borrar todo
 
@@ -660,6 +717,8 @@ docker network ls
 | `network with name tagfs already exists` | quedó la red de antes | `docker network rm tagfs` |
 | `Bind for 0.0.0.0:8110 failed: port is already allocated` | otro contenedor o programa usa ese puerto | `docker ps -a` y borrar el que lo tenga |
 | `Ports are not available: ... listen tcp4 0.0.0.0:8120: bind: An attempt was made to access a socket in a way forbidden by its access permissions`, y los nodos se quedan en `Created` | Windows reservó un rango de puertos que incluye los nuestros. Lo cambia al reiniciar, así que un día funciona y otro no. Se ve con `netsh int ipv4 show excludedportrange protocol=tcp` (por ejemplo, `8081 8180`) | en una PowerShell **como administrador**: `net stop winnat; net start winnat`. Después, paso 12 y empezar de nuevo |
+| `El sistema no está disponible ahora` con los gateways encendidos | no hay 3 réplicas de meta en marcha, o acaban de arrancar y aún eligen líder | `docker ps -a`, encender los que falten y repetir a los pocos segundos |
+| un nodo se apaga al arrancar y su log dice `la opción -peers no es válida` o `no está en la lista de réplicas` | `$metas` está mal escrita | paso 4 y volver a crear el nodo |
 | `tagfs` dice que no hay gateway en `localhost:8100` | falta `TAGFS_GATEWAYS` | paso 8 |
 | `cannot start a paused container` | se usó `start` en un nodo congelado | `docker unpause` |
 | `invalid spec: :/etc/tagfs/users.json:ro: empty section between colons` | `$users` no está definida en esta terminal (se abrió otra, o se saltó el paso 4) | paso 4, desde la raíz del repositorio |

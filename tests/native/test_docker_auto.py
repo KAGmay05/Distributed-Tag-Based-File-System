@@ -15,7 +15,7 @@ hace las mismas pruebas con el cluster levantado a mano.
 import os
 
 import pytest
-from docker_cluster import *  # noqa: F401,F403  las 23 pruebas y el fixture tagfs
+from docker_cluster import *  # noqa: F401,F403  las 25 pruebas y el fixture tagfs
 from docker_cluster import (
     CLIENT_IMAGE,
     NETWORK,

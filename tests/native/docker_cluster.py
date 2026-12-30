@@ -1,5 +1,5 @@
 """Lo común a las dos formas de probar el cluster de 5 nodos en Docker, y las
-23 pruebas: aguanta caídas, congelaciones y aislamientos, repone solo las
+25 pruebas: aguanta caídas, congelaciones y aislamientos, repone solo las
 copias que faltan (A7) y borra solo lo que sobra (A8).
 
 Este archivo no se ejecuta solo (pytest busca los que empiezan por test_).
@@ -13,9 +13,10 @@ En los dos, las pruebas provocan los fallos con docker (kill, pause, network
 disconnect...) y usan tagfs como lo usaría una persona. Los comandos docker
 son los mismos de native/deploy/README.md.
 
-Casi ninguna toca node1: tiene el único meta hasta que Raft lo replique, y sin
-él el sistema no puede crear ni buscar archivos. Solo lo tocan las que prueban
-qué hace la limpieza sin meta, y la última, que lo reinicia vacío.
+Cada nodo tiene una réplica de meta, y las 5 se ponen de acuerdo con Raft. Por
+eso las pruebas pueden tirar cualquier nodo, también el del líder: mientras
+queden 3 réplicas, el sistema sigue creando y buscando archivos. La última
+prueba deja el meta vacío a propósito.
 """
 
 from __future__ import annotations
@@ -46,7 +47,8 @@ CLIENT_IMAGE = "tagfs-client"
 USERS_FILE = Path(__file__).resolve().parent / "users.json"
 NODE_ENV = {
     "STORES": ",".join(f"{node}=http://{node}:8101" for node in NODES),
-    "META_URL": "http://node1:8102",
+    "RUN_META": "1",
+    "META_PEERS": ",".join(f"{node}=http://{node}:8102" for node in NODES),
     "COPIES": str(COPIES),
     "REPAIR_EVERY": "10s",
     "CLEANUP_EVERY": "15s",
@@ -56,10 +58,7 @@ NODE_ENV = {
 
 def node_env(node: str) -> dict[str, str]:
     """Las variables con las que arranca cada nodo."""
-    env = {"NODE_NAME": node, **NODE_ENV}
-    if node == "node1":
-        env["RUN_META"] = "1"  # el único meta, hasta que Raft lo replique
-    return env
+    return {"NODE_NAME": node, **NODE_ENV}
 
 
 def _run(command, *, timeout=COMMAND_TIMEOUT, check=True, **options):
@@ -198,16 +197,36 @@ def _next_user() -> int:
 
 
 def _wait_until_ready(client: Tagfs) -> None:
-    """Espera a que los 5 gateways contesten (al encender, o tras un restore)."""
+    """Espera a que los 5 gateways contesten (al encender, o tras un restore).
+
+    Usa list y no check: list necesita al meta, así que también espera a que
+    las réplicas tengan un líder."""
     deadline = time.monotonic() + START_TIMEOUT
     pending = set(NODES)
     while pending:
         for node in sorted(pending):
-            if client("check", gateways=[GATEWAYS[node]], check=False, timeout=10).returncode == 0:
+            if client("list", gateways=[GATEWAYS[node]], check=False, timeout=60).returncode == 0:
                 pending.discard(node)
         if pending and time.monotonic() > deadline:
             raise AssertionError(f"estos nodos no contestan tras {START_TIMEOUT} s: {sorted(pending)}")
         time.sleep(0.5)
+
+
+def _announce_put(content: bytes) -> str:
+    """Deja en el meta el aviso de un put a medias, como haría un gateway antes de
+    enviar los bytes. Solo el líder lo acepta (las demás réplicas contestan 503):
+    se prueba una por una, y se devuelve el nodo del líder."""
+    request = json.dumps({"file_id": f"a-medias-{uuid.uuid4()}",
+                          "content_hash": hashlib.sha256(content).hexdigest()})
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        for node in NODES:
+            sent = docker("exec", node, "wget", "-q", "-T", "5", "-O", "-", "--header", "Content-Type: application/json",
+                          "--post-data", request, f"http://{node}:8102/meta/intent", check=False)
+            if sent.returncode == 0:
+                return node
+        time.sleep(0.5)
+    raise AssertionError("ninguna réplica de meta aceptó el aviso en 30 s: no hay líder")
 
 
 def _content() -> bytes:
@@ -247,7 +266,7 @@ def test_the_client_inside_the_network_uses_the_node_names(tagfs):
 def test_with_a_dead_node_files_can_still_be_listed_read_and_added(tagfs):
     old = _content()
     old_id = tagfs.put("viejo.txt", old)
-    dead = next(node for node in holders(old) if node != "node1")
+    dead = holders(old)[0]
 
     kill(dead)
     assert node_state(dead)["status"] == "exited"
@@ -263,12 +282,54 @@ def test_with_a_dead_node_files_can_still_be_listed_read_and_added(tagfs):
 def test_a_node_keeps_its_contents_after_it_is_killed_and_restarted(tagfs):
     content = _content()
     tagfs.put("a.txt", content)
-    node = next(node for node in holders(content) if node != "node1")
+    node = holders(content)[0]
 
     kill(node)
     restore(node)
 
     assert node in holders(content)
+
+
+def test_with_two_dead_nodes_and_one_the_meta_leader_everything_still_works(tagfs):
+    old = _content()
+    old_id = tagfs.put("viejo.txt", old, "antes")
+    leader = _announce_put(_content())
+    other = next(node for node in NODES if node != leader)
+
+    kill(leader)
+    kill(other)
+
+    # Quedan 3 réplicas de meta: eligen otro líder y no se pierde ninguna ficha.
+    # También queda al menos una de las 3 copias.
+    assert old_id in tagfs.listed()
+    tagfs("get", old_id, "-o", "copia.txt")
+    assert (tagfs._workdir / "copia.txt").read_bytes() == old
+    new = _content()
+    new_id = tagfs.put("nuevo.txt", new)
+    assert len(holders(new)) == COPIES
+    tagfs("delete", old_id)
+
+    # Los que vuelven se ponen al día: los 5 gateways ven lo mismo.
+    restore()
+    _wait_until_ready(tagfs)
+    for node, gateway in GATEWAYS.items():
+        listed = tagfs.listed(gateways=[gateway])
+        assert new_id in listed and old_id not in listed, f"el gateway de {node} ve:\n{listed}"
+
+
+def test_files_survive_when_every_node_is_killed_and_restarted(tagfs):
+    content = _content()
+    file_id = tagfs.put("a.txt", content, "cluster")
+
+    # Las fichas están en el log de Raft de cada nodo, en su volumen.
+    for node in NODES:
+        kill(node)
+    restore()
+    _wait_until_ready(tagfs)
+
+    assert file_id in tagfs("query", "cluster").stdout
+    tagfs("get", file_id, "-o", "copia.txt")
+    assert (tagfs._workdir / "copia.txt").read_bytes() == content
 
 
 # --- Congelación ---------------------------------------------------------
@@ -374,7 +435,7 @@ def _live_holders(content: bytes, dead: str) -> list[str]:
 def test_after_a_node_dies_its_contents_get_back_to_three_copies(tagfs):
     content = _content()
     file_id = tagfs.put("a.txt", content)
-    dead = next(node for node in holders(content) if node != "node1")
+    dead = holders(content)[0]
 
     kill(dead)
 
@@ -389,7 +450,7 @@ def test_after_a_node_dies_its_contents_get_back_to_three_copies(tagfs):
 def test_a_node_whose_disk_was_wiped_gets_its_copies_back(tagfs):
     content = _content()
     tagfs.put("a.txt", content)
-    wiped = next(node for node in holders(content) if node != "node1")
+    wiped = holders(content)[0]
 
     # Como si el disco se hubiera estropeado: el nodo sigue vivo, pero vacío.
     # Se comprueba en el mismo comando: la reparación pasa cada 10 s y podría
@@ -405,7 +466,7 @@ def test_when_the_dead_node_comes_back_the_extra_copy_is_removed(tagfs):
     content = _content()
     file_id = tagfs.put("a.txt", content)
     original = holders(content)
-    dead = next(node for node in original if node != "node1")
+    dead = original[0]
     kill(dead)
     _wait_for(lambda: len(_live_holders(content, dead)) == COPIES, "no se repusieron las 3 copias")
 
@@ -541,22 +602,27 @@ def test_no_live_file_loses_its_content_while_the_cleanup_works(tagfs):
     _wait_for(lambda: not wrong(), f"estos archivos no tienen 3 copias: {wrong()}", timeout=CLEANUP_TIMEOUT)
 
 
-def test_with_the_meta_frozen_nothing_is_removed(tagfs):
+def test_without_a_majority_of_metas_nothing_is_removed(tagfs):
     content = _content()
     file_id = tagfs.put("a.txt", content)
-    where = _live_holders(content, "node1")
+    # Se congelan 3 nodos y quedan 2 que tienen el contenido.
+    alive = holders(content)[:2]
+    frozen = [node for node in NODES if node not in alive]
     tagfs("delete", file_id)
 
-    # Sin el meta no se sabe qué está en uso: no se borra nada.
-    freeze("node1")
-    time.sleep(GRACE + ROUNDS)
-    # Puede haber copias nuevas (con node1 congelado, la reparación repone la
-    # suya en otro nodo), pero no debe faltar ninguna de las que había.
-    left = _live_holders(content, "node1")
-    assert set(where) <= set(left), f"había {where} y quedan {left}: se borró sin poder preguntar al meta"
-    assert "no se borra nada en esta ronda" in _logs("node2", "node3", "node4", "node5")
+    for node in frozen:
+        freeze(node)
 
-    restore("node1")
+    # Con 2 réplicas de 5 no hay mayoría: el meta no contesta, ni siquiera para
+    # leer, porque no puede saber si lo que tiene está al día.
+    assert tagfs("list", gateways=[GATEWAYS[node] for node in alive], check=False).returncode != 0
+    # Sin el meta no se sabe qué está en uso: no se borra nada.
+    time.sleep(GRACE + ROUNDS)
+    left = holders(content)
+    assert set(alive) <= set(left), f"lo tenían {alive} y queda en {left}: se borró sin poder preguntar al meta"
+    assert "no se borra nada en esta ronda" in _logs(*alive)
+
+    restore()
     _wait_for(lambda: holders(content) == [], f"con el meta de vuelta sigue en {holders(content)}",
               timeout=CLEANUP_TIMEOUT)
 
@@ -600,9 +666,7 @@ def test_an_orphan_that_cannot_be_read_is_not_removed(tagfs):
 def test_a_put_still_in_progress_is_kept_and_an_abandoned_one_is_removed(tagfs):
     # Un put a medias: dejó su aviso en el meta y sus bytes, pero aún no la ficha.
     in_progress = _content()
-    request = json.dumps({"file_id": f"a-medias-{uuid.uuid4()}", "content_hash": _key(in_progress)})
-    docker("exec", "node2", "wget", "-q", "-O", "-", "--header", "Content-Type: application/json",
-            "--post-data", request, "http://node1:8102/meta/intent")
+    _announce_put(in_progress)
     # Uno abandonado: sus bytes llegaron, pero ya no hay aviso ni ficha.
     abandoned = _content()
     for node in ["node2", "node3", "node4"]:
@@ -620,7 +684,7 @@ def test_a_removal_that_fails_is_retried(tagfs):
     content = _content()
     file_id = tagfs.put("a.txt", content)
     good = holders(content)
-    extra = next(node for node in NODES if node not in good and node != "node1")
+    extra = next(node for node in NODES if node not in good)
     _write_copy(extra, content)
     # Sin permiso de escritura en la carpeta, el store de extra no puede borrar.
     docker("exec", "-u", "root", extra, "chmod", "a-w", "/data/store")
@@ -641,7 +705,7 @@ def test_an_isolated_node_that_comes_back_ends_with_three_copies(tagfs):
     content = _content()
     file_id = tagfs.put("a.txt", content)
     original = holders(content)
-    isolated = next(node for node in original if node != "node1")
+    isolated = original[0]
 
     # Aislado, su gateway sigue limpiando, pero solo se ve a sí mismo y no
     # llega al meta: no debe borrar nada. Los demás reponen la copia.
@@ -659,16 +723,21 @@ def test_an_isolated_node_that_comes_back_ends_with_three_copies(tagfs):
 # --- Debe ser la última: deja el meta vacío -----------------------------
 
 
-def test_when_the_meta_restarts_empty_the_cleanup_removes_nothing(tagfs):
+def test_when_every_meta_loses_its_disk_the_cleanup_removes_nothing(tagfs):
     contents = [_content() for _ in range(12)]
     for i, content in enumerate(contents):
         tagfs.put(f"f{i}.txt", content)
 
-    # El meta guarda las fichas en memoria: al reiniciarse vuelve vacío y dice
-    # que no se usa nada. Si la limpieza le creyera, lo borraría todo.
-    kill("node1")
-    restore("node1")
+    # Con el log de Raft borrado en los 5 nodos, el meta vuelve vacío y dice que
+    # no se usa nada. Si la limpieza le creyera, lo borraría todo. El log se
+    # borra con los nodos apagados, desde un contenedor que usa sus volúmenes.
+    for node in NODES:
+        kill(node)
+    for node in NODES:
+        docker("run", "--rm", "--volumes-from", node, "--entrypoint", "rm", NODE_IMAGE, "-rf", "/data/raft")
+    restore()
     _wait_until_ready(tagfs)
+    assert "f0.txt" not in tagfs.listed(), "el meta no volvió vacío: la prueba no comprueba nada"
     time.sleep(GRACE + ROUNDS)
 
     for i, content in enumerate(contents):

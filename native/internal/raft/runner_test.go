@@ -1,9 +1,11 @@
 package raft
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -299,6 +301,51 @@ func commandsFrom(prefix string, from, to int) []string {
 		commands = append(commands, fmt.Sprint(prefix, i))
 	}
 	return commands
+}
+
+func TestEachChangeOfLeaderIsLoggedOnce(t *testing.T) {
+	var out bytes.Buffer
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			if a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	})))
+
+	node := newNode(t, "n1", 1)
+	r, err := NewRunner(node, &localNetwork{}, func(Entry) {}, runnerTick)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect := func(step string, want string) {
+		t.Helper()
+		if got := out.String(); got != want {
+			t.Fatalf("%s: el log dice %q y se esperaba %q", step, got, want)
+		}
+		out.Reset()
+	}
+
+	r.Step(nil)
+	expect("al arrancar", "")
+	r.Step([]Message{heartbeat("n2", "n1", 1)})
+	expect("primer líder", "level=INFO msg=\"raft: nuevo líder\" node=n1 leader=n2 term=1\n")
+	r.Step([]Message{heartbeat("n2", "n1", 1)})
+	expect("otra señal del mismo", "")
+	r.Step([]Message{heartbeat("n2", "n1", 3)})
+	expect("el mismo en otro mandato", "level=INFO msg=\"raft: nuevo líder\" node=n1 leader=n2 term=3\n")
+
+	ticksUntilMessages(t, node)
+	r.Step(nil)
+	expect("se pierde el líder", "level=WARN msg=\"raft: sin líder\" node=n1 term=4 previous=n2\n")
+	ticksUntilMessages(t, node)
+	r.Step(nil)
+	expect("otra elección sin ganador", "")
+	r.Step([]Message{voteFor("n3", "n1", 5), voteFor("n4", "n1", 5)})
+	expect("gana él", "level=INFO msg=\"raft: nuevo líder\" node=n1 leader=n1 term=5\n")
 }
 
 func TestNewRunnerNeedsEveryPart(t *testing.T) {

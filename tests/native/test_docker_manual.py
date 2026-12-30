@@ -13,7 +13,7 @@ Las pruebas están en docker_cluster.py.
 import os
 
 import pytest
-from docker_cluster import *  # noqa: F401,F403  las 23 pruebas y el fixture tagfs
+from docker_cluster import *  # noqa: F401,F403  las 25 pruebas y el fixture tagfs
 from docker_cluster import CLIENT_IMAGE, NETWORK, NODES, docker, node_env, node_state, require_docker, save_logs
 
 pytestmark = pytest.mark.skipif(
