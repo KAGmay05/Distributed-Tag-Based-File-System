@@ -2,20 +2,25 @@ package meta
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"tagfs/internal/api"
+	"tagfs/internal/httpjson"
 	"tagfs/internal/model"
 )
 
 func startClient(t *testing.T) *Client {
 	t.Helper()
-	_, url := startServer(t)
+	_, url := startAlone(t)
 	return NewClient(url + "/")
 }
 
@@ -164,7 +169,9 @@ func TestClientGivesServiceUnavailableWhenMetaIsDown(t *testing.T) {
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
 
-	_, err := NewClient(down.URL).Get(context.Background(), api.GetRequest{User: "ana", FileID: "f1"})
+	c := NewClient(down.URL)
+	c.budget = 200 * time.Millisecond
+	_, err := c.Get(context.Background(), api.GetRequest{User: "ana", FileID: "f1"})
 	wantError(t, err, api.ServiceUnavailable)
 }
 
@@ -181,6 +188,7 @@ func TestClientGivesServiceUnavailableWhenMetaTakesTooLong(t *testing.T) {
 
 	c := NewClient(slow.URL)
 	c.httpClient.Timeout = 50 * time.Millisecond
+	c.budget = 200 * time.Millisecond
 
 	start := time.Now()
 	_, err := c.Get(context.Background(), api.GetRequest{User: "ana", FileID: "f1"})
@@ -200,7 +208,9 @@ func TestClientGivesServiceUnavailableForAnAnswerOutsideTheContract(t *testing.T
 		},
 	} {
 		other := httptest.NewServer(handler)
-		_, err := NewClient(other.URL).Get(context.Background(), api.GetRequest{User: "ana", FileID: "f1"})
+		c := NewClient(other.URL)
+		c.budget = 200 * time.Millisecond
+		_, err := c.Get(context.Background(), api.GetRequest{User: "ana", FileID: "f1"})
 		other.Close()
 
 		if got := model.NameOf(err); got != api.ServiceUnavailable {
@@ -216,4 +226,252 @@ func TestClientStopsWhenTheCallerGivesUp(t *testing.T) {
 
 	_, err := c.Get(ctx, api.GetRequest{User: "ana", FileID: "f1"})
 	wantError(t, err, api.ServiceUnavailable)
+}
+
+type fakeMeta struct {
+	url   string
+	calls atomic.Int32
+}
+
+func serveFake(t *testing.T, answer http.HandlerFunc) *fakeMeta {
+	t.Helper()
+	f := &fakeMeta{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
+		io.Copy(io.Discard, r.Body)
+		answer(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	f.url = srv.URL
+	return f
+}
+
+func answerError(name, leader string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		httpjson.Write(w, api.HTTPStatus(name), api.ErrorResponse{Error: name, Message: "respuesta de prueba", Leader: leader})
+	}
+}
+
+func answerJSON(v any) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		httpjson.Write(w, http.StatusOK, v)
+	}
+}
+
+func unusedAddress(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	return "http://" + addr
+}
+
+func addMar(requestID string) api.TagsRequest {
+	return api.TagsRequest{RequestID: requestID, User: "ana", FileID: "f1", Tags: []string{"mar"}}
+}
+
+func TestNewClientCleansItsAddresses(t *testing.T) {
+	c := NewClient("http://a:8102/", " http://a:8102", "", "http://b:8102")
+	if want := []string{"http://a:8102", "http://b:8102"}; !slices.Equal(c.urls, want) {
+		t.Fatalf("direcciones = %q, se esperaba %q", c.urls, want)
+	}
+	for _, c := range []*Client{NewClient(), NewClient("", " ")} {
+		_, err := c.Get(context.Background(), api.GetRequest{User: "ana", FileID: "f1"})
+		wantError(t, err, api.ServiceUnavailable)
+	}
+}
+
+func TestClientFollowsTheLeaderThatAFollowerPointsToAndRemembersIt(t *testing.T) {
+	leader := serveFake(t, answerJSON(api.VersionResponse{Version: 2}))
+	skipped := serveFake(t, answerJSON(api.VersionResponse{Version: 99}))
+	follower := serveFake(t, answerError(api.NotLeader, leader.url+"/"))
+	c := NewClient(follower.url, skipped.url, leader.url)
+
+	for range 2 {
+		version, err := c.AddTags(context.Background(), addMar(""))
+		if err != nil || version != 2 {
+			t.Fatalf("AddTags = %d, %v; se esperaba la versión 2 del líder", version, err)
+		}
+	}
+	if follower.calls.Load() != 1 || skipped.calls.Load() != 0 || leader.calls.Load() != 2 {
+		t.Fatalf("llamadas: seguidor %d, saltado %d, líder %d; se esperaba 1, 0 y 2",
+			follower.calls.Load(), skipped.calls.Load(), leader.calls.Load())
+	}
+}
+
+func TestClientTriesTheOtherAddressesWhenItDoesNotKnowTheLeader(t *testing.T) {
+	leader := serveFake(t, answerJSON(api.VersionResponse{Version: 2}))
+	lost := serveFake(t, answerError(api.NotLeader, ""))
+	c := NewClient(lost.url, unusedAddress(t), leader.url)
+
+	version, err := c.AddTags(context.Background(), addMar(""))
+	if err != nil || version != 2 {
+		t.Fatalf("AddTags = %d, %v; se esperaba la versión 2 del líder", version, err)
+	}
+}
+
+func TestClientDoesNotRepeatAChangeThatMayHaveBeenApplied(t *testing.T) {
+	for name, doubtful := range map[string]http.HandlerFunc{
+		"ServiceUnavailable": answerError(api.ServiceUnavailable, ""),
+		"no contesta a tiempo": func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		},
+		"contesta algo que no se entiende": func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte("hola"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			second := serveFake(t, answerJSON(api.VersionResponse{Version: 2}))
+			first := serveFake(t, doubtful)
+			c := NewClient(first.url, second.url)
+			c.httpClient.Timeout = 100 * time.Millisecond
+
+			_, err := c.AddTags(context.Background(), addMar(""))
+			wantError(t, err, api.ServiceUnavailable)
+			if second.calls.Load() != 0 {
+				t.Fatalf("repitió en otra réplica un cambio sin request_id")
+			}
+
+			version, err := c.AddTags(context.Background(), addMar("r1"))
+			if err != nil || version != 2 {
+				t.Fatalf("con request_id: AddTags = %d, %v; se esperaba que lo repitiera en la otra réplica", version, err)
+			}
+		})
+	}
+}
+
+func TestClientRepeatsReadsIntentsAndCreatesThatMayHaveBeenApplied(t *testing.T) {
+	_, url := startAlone(t)
+	ctx := context.Background()
+	direct := NewClient(url)
+	if err := direct.Intent(ctx, api.IntentRequest{FileID: "f1", ContentHash: "h1"}); err != nil {
+		t.Fatalf("Intent: %v", err)
+	}
+	if _, err := direct.Create(ctx, createRequest("ana", "f1", "foto")); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	busy := serveFake(t, answerError(api.ServiceUnavailable, ""))
+
+	for name, call := range map[string]func(c *Client) error{
+		"intent": func(c *Client) error {
+			return c.Intent(ctx, api.IntentRequest{FileID: "f2", ContentHash: "h2"})
+		},
+		"create repetido": func(c *Client) error {
+			_, err := c.Create(ctx, createRequest("ana", "f1", "foto"))
+			return err
+		},
+		"get": func(c *Client) error {
+			_, err := c.Get(ctx, api.GetRequest{User: "ana", FileID: "f1"})
+			return err
+		},
+		"query": func(c *Client) error {
+			_, err := c.Query(ctx, api.QueryRequest{User: "ana", Query: "foto"})
+			return err
+		},
+		"list": func(c *Client) error {
+			_, err := c.List(ctx, api.ListRequest{User: "ana"})
+			return err
+		},
+		"content-in-use": func(c *Client) error {
+			_, err := c.ContentInUse(ctx)
+			return err
+		},
+		"cambio con request_id": func(c *Client) error {
+			_, err := c.RemoveTagsByQuery(ctx, api.TagsByQueryRequest{RequestID: "r1", User: "ana", Query: "foto", Tags: []string{"mar"}})
+			return err
+		},
+	} {
+		before := busy.calls.Load()
+		if err := call(NewClient(busy.url, url)); err != nil {
+			t.Errorf("%s: %v, se esperaba que lo repitiera en la otra réplica", name, err)
+		}
+		if busy.calls.Load() == before {
+			t.Errorf("%s: no empezó por la primera dirección", name)
+		}
+	}
+}
+
+func TestClientGivesUpWhenNoReplicaIsTheLeaderAndPausesBetweenRounds(t *testing.T) {
+	var replicas []*fakeMeta
+	var urls []string
+	for range 3 {
+		f := serveFake(t, answerError(api.NotLeader, ""))
+		replicas, urls = append(replicas, f), append(urls, f.url)
+	}
+	c := NewClient(urls...)
+	c.budget = 300 * time.Millisecond
+
+	start := time.Now()
+	_, err := c.Get(context.Background(), api.GetRequest{User: "ana", FileID: "f1"})
+	took := time.Since(start)
+	wantError(t, err, api.ServiceUnavailable)
+	if !strings.Contains(err.Error(), "líder") {
+		t.Errorf("mensaje %q, se esperaba que dijera que no hay líder", err)
+	}
+	if took < 250*time.Millisecond || took > 3*time.Second {
+		t.Errorf("se rindió a los %v, se esperaba a los 300 ms", took)
+	}
+	calls := 0
+	for _, f := range replicas {
+		calls += int(f.calls.Load())
+	}
+	if calls > 40 {
+		t.Errorf("hizo %d intentos en 300 ms: no espera entre vueltas", calls)
+	}
+}
+
+func TestClientGivesUpAtOnceWhenNoReplicaCanBeReached(t *testing.T) {
+	c := NewClient(unusedAddress(t), unusedAddress(t), unusedAddress(t))
+
+	start := time.Now()
+	_, err := c.Get(context.Background(), api.GetRequest{User: "ana", FileID: "f1"})
+	wantError(t, err, api.ServiceUnavailable)
+	if took := time.Since(start); took > retryBudget/2 {
+		t.Errorf("tardó %v en rendirse sin ninguna réplica a la que llegar", took)
+	}
+}
+
+func TestClientKeepsWorkingWhileTwoMetaReplicasFall(t *testing.T) {
+	set := newReplicaSet(t, 2*time.Second)
+	set.startAll()
+	var urls []string
+	for _, id := range replicaIDs {
+		urls = append(urls, set.urls[id])
+	}
+	c := NewClient(urls...)
+	ctx := context.Background()
+	put := func(fileID string) {
+		t.Helper()
+		if err := c.Intent(ctx, api.IntentRequest{FileID: fileID, ContentHash: "h1"}); err != nil {
+			t.Fatalf("Intent(%s): %v", fileID, err)
+		}
+		if _, err := c.Create(ctx, createRequest("ana", fileID, "foto")); err != nil {
+			t.Fatalf("Create(%s): %v", fileID, err)
+		}
+	}
+
+	put("f1")
+	leader := set.waitForLeader()
+	other := replicaIDs[0]
+	if other == leader {
+		other = replicaIDs[1]
+	}
+	set.stop(leader)
+	set.stop(other)
+
+	put("f2")
+	if _, err := c.AddTags(ctx, api.TagsRequest{RequestID: "r1", User: "ana", FileID: "f1", Tags: []string{"mar"}}); err != nil {
+		t.Fatalf("AddTags con dos réplicas caídas: %v", err)
+	}
+	files, err := c.List(ctx, api.ListRequest{User: "ana"})
+	if err != nil || len(files) != 2 {
+		t.Fatalf("List = %+v, %v; se esperaban f1 y f2", files, err)
+	}
+
+	set.start(leader)
+	set.start(other)
+	set.waitForSameState(set.stateOf(set.waitForLeader()), replicaIDs...)
 }

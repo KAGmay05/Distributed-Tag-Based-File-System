@@ -60,6 +60,8 @@ ERRORS = {
     "StorageUnavailable": StorageUnavailable,
     "InvalidRequest": InvalidRequest,
     "Unauthorized": Unauthorized,
+    # Solo entre meta y el gateway: el gateway busca al líder y nunca lo devuelve.
+    "NotLeader": ServiceUnavailable,
 }
 
 

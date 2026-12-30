@@ -11,6 +11,7 @@ const (
 	InvalidQuery       = "InvalidQuery"
 	ServiceUnavailable = "ServiceUnavailable"
 	IntentExpired      = "IntentExpired"
+	NotLeader          = "NotLeader"
 )
 
 // Nombres de los errores de contenido y de peticiones mal formadas.
@@ -34,7 +35,7 @@ func HTTPStatus(name string) int {
 		return http.StatusNotFound // 404
 	case FileIDConflict, IntentExpired:
 		return http.StatusConflict // 409
-	case ServiceUnavailable, StorageUnavailable:
+	case ServiceUnavailable, StorageUnavailable, NotLeader:
 		return http.StatusServiceUnavailable // 503
 	}
 	return http.StatusInternalServerError // 500
@@ -44,4 +45,5 @@ func HTTPStatus(name string) int {
 type ErrorResponse struct {
 	Error   string `json:"error"`
 	Message string `json:"message"`
+	Leader  string `json:"leader,omitempty"`
 }

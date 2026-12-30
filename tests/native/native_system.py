@@ -55,7 +55,7 @@ class NativeSystem:
         self.url = f"http://{self._addresses['gateway']}"
         store_list = ",".join(f"{node}=http://{self._addresses[node]}" for node in self.stores)
         self._options = {node: ["-data", str(self.data_dir(node))] for node in self.stores}
-        self._options["meta"] = []
+        self._options["meta"] = ["-data", str(self._directory / "data" / "meta")]
         self._options["gateway"] = [
             "-meta", f"http://{self._addresses['meta']}",
             "-stores", store_list,
