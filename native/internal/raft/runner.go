@@ -3,6 +3,7 @@ package raft
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -21,6 +22,8 @@ type Runner struct {
 	wake      chan struct{}
 	failed    chan struct{}
 	err       error
+	leader    string
+	term      uint64
 }
 
 func NewRunner(node *Node, transport Transport, apply func(Entry), tick time.Duration) (*Runner, error) {
@@ -109,6 +112,7 @@ func (r *Runner) Failed() <-chan struct{} {
 }
 
 func (r *Runner) settle() {
+	r.logLeader()
 	if entries := r.node.Committed(); len(entries) > 0 {
 		r.pending = append(r.pending, entries...)
 		select {
@@ -120,6 +124,19 @@ func (r *Runner) settle() {
 		r.err = err
 		close(r.failed)
 	}
+}
+
+func (r *Runner) logLeader() {
+	s := r.node.Status()
+	if s.Leader == r.leader && (s.Leader == "" || s.Term == r.term) {
+		return
+	}
+	if s.Leader == "" {
+		slog.Warn("raft: sin líder", "node", s.ID, "term", s.Term, "previous", r.leader)
+	} else {
+		slog.Info("raft: nuevo líder", "node", s.ID, "leader", s.Leader, "term", s.Term)
+	}
+	r.leader, r.term = s.Leader, s.Term
 }
 
 func (r *Runner) applyLoop(ctx context.Context) {
