@@ -1,0 +1,5 @@
+# Lo que no se envía a Docker al construir la imagen.
+# Programas compilados en Windows y datos de pruebas locales.
+*.exe
+data/
+deploy/data/
