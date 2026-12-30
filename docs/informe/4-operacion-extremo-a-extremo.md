@@ -13,17 +13,18 @@ tagfs put nota.txt -tags clase,distribuidos
 ```
 
 ```
-b09b26855cb8d34d9b76f6fa6d8c0455
+be3da0251acd267204163c4cadb41487
 ```
 
 `nota.txt` tiene 22 bytes ("hola desde la prueba 1"), y su SHA-256 es
-`08be0804...aac084`.
+`08be0804...aac084`. El líder de meta en ese momento era node4.
 
 ```mermaid
 sequenceDiagram
     participant C as cliente tagfs
     participant G as gateway node1
-    participant M as meta
+    participant M as meta líder (node4)
+    participant R as otros 4 meta
     participant S3 as store node3
     participant S1 as store node1
     participant S5 as store node5
@@ -32,6 +33,8 @@ sequenceDiagram
     C->>G: POST /files/put (Basic Auth)
     G->>G: usuario, límite, file_id, hash
     G->>M: /meta/intent {file_id, hash}
+    M->>R: Raft: append-request
+    R-->>M: 3 de 5 en disco
     M-->>G: {}
     par las tres copias a la vez
         G->>S3: /store/put {hash, bytes}
@@ -42,6 +45,8 @@ sequenceDiagram
     S1-->>G: {}
     S5-->>G: {}
     G->>M: /meta/create {request_id, user, file_id, ...}
+    M->>R: Raft: append-request
+    R-->>M: 3 de 5 en disco
     M-->>G: {file_id, version: 1}
     G-->>C: 200 {file_id}
 ```
@@ -51,7 +56,7 @@ sequenceDiagram
 `tagfs` lee `nota.txt` y crea un `request_id`: 128 bits al azar escritos como
 26 letras y números (`client.NewRequestID`). Se crea **una vez**, antes de
 elegir gateway, y todos los intentos de este put llevarán el mismo. Aquí lo
-llamamos `R1`; uno de verdad se ve como `RZZFIKTHH75MYO2U3NMX73OYOG`.
+llamamos `R1`; en esta ejecución fue `HAPEPVDF6ZG3SPHPULBJSVBNPB`.
 
 Elige el gateway: el último que contestó; si es la primera operación, el
 primero de la lista, `localhost:8110` (node1). Envía:
@@ -82,19 +87,20 @@ Desde ese momento corre un reloj de 30 s para toda la operación.
 
 *Decisiones:* normaliza las etiquetas (`clase`, `distribuidos`; una etiqueta
 inválida termina aquí con `InvalidTag`), crea el ID del archivo, 16 bytes al
-azar (`b09b2685...`), y calcula el hash de los bytes (`08be0804...`).
+azar (`be3da025...`), y calcula el hash de los bytes (`08be0804...`).
 
 *Estado que cambia:* ninguno todavía.
 
 ## Paso 3. El aviso a meta
 
 ```
-gateway → meta   POST /meta/intent  {"file_id": "b09b2685...", "content_hash": "08be0804..."}
+gateway → meta   POST /meta/intent  {"file_id": "be3da025...", "content_hash": "08be0804..."}
 meta → gateway   200 {}
 ```
 
-*Estado que cambia:* meta guarda el aviso "el archivo `b09b2685...` va a usar
-el contenido `08be0804...`", que caduca en 10 minutos.
+*Estado que cambia:* meta guarda el aviso "el archivo `be3da025...` va a usar
+el contenido `08be0804...`", que caduca en 10 minutos. Es un comando de Raft: el
+líder contesta cuando está en el log de 3 de las 5 réplicas.
 
 *Por qué va antes que los bytes:* desde este momento, `/meta/content-in-use`
 incluye `08be0804...`. La limpieza pregunta primero a los stores y después a
@@ -102,7 +108,8 @@ meta, así que si ve estos bytes en un store, ya los verá en uso. Si el aviso
 fuera después de los bytes, habría un momento en que estarían en disco sin que
 nadie los reclame, y la limpieza podría borrarlos.
 
-Si meta no contesta en 10 s: `ServiceUnavailable` y no se ha guardado nada.
+Si meta no contesta en 10 s: `ServiceUnavailable`, y no se ha guardado ningún
+byte.
 
 ## Paso 4. Las tres copias
 
@@ -151,45 +158,45 @@ node5: 08be08049c2d3ddb63073223b545d96b2058bbd8e6b249ba639fa0a387aac084
 ## Paso 5. La ficha
 
 ```
-gateway → meta   POST /meta/create  {"request_id": "R1", "user": "test01", "file_id": "b09b2685...",
+gateway → meta   POST /meta/create  {"request_id": "R1", "user": "test01", "file_id": "be3da025...",
                                      "name": "nota.txt", "tags": ["clase", "distribuidos"],
                                      "content_hash": "08be0804..."}
-meta → gateway   200 {"file_id": "b09b2685...", "version": 1}
+meta → gateway   200 {"file_id": "be3da025...", "version": 1}
 ```
 
 *Decisiones de meta:*
 
 1. ¿Ya vio el `request_id` `R1` de `test01`? No: es la primera vez.
-2. ¿Hay un aviso vigente para `b09b2685...` con ese mismo hash? Sí. Si hubiera
+2. ¿Hay un aviso vigente para `be3da025...` con ese mismo hash? Sí. Si hubiera
    caducado, contestaría `IntentExpired`: no crea fichas de bytes que la
    limpieza quizá ya borró.
 
 *Estado que cambia en meta:*
 
-- nueva ficha: `b09b2685...`, dueño `test01`, `nota.txt`, `clase` y
+- nueva ficha: `be3da025...`, dueño `test01`, `nota.txt`, `clase` y
   `distribuidos`, contenido `08be0804...`, versión 1;
-- el índice: `clase → b09b2685...` y `distribuidos → b09b2685...` (de `test01`);
+- el índice: `clase → be3da025...` y `distribuidos → be3da025...` (de `test01`);
 - se borra el aviso: ahora es la ficha la que mantiene el contenido en uso;
-- se apunta que el `request_id` `R1` de `test01` dio `{b09b2685..., 1}`.
+- se apunta que el `request_id` `R1` de `test01` dio `{be3da025..., 1}`.
 
-Con Raft, este cambio se confirma cuando está en el log de la mayoría de los
-meta (3 de 5); solo entonces contesta. Hoy, mientras Raft no está conectado
-(ver la nota de la sección 2), el único meta, el de node1, contesta en cuanto
-aplica el cambio en memoria. *(Actualizar con Kelen antes de entregar.)*
+*Cómo se confirma:* el líder escribe el comando en su log y lo envía a las otras
+cuatro réplicas (`append-request`). Cada una lo guarda en su disco y contesta.
+Cuando lo tienen 3 de 5, contando al líder, está confirmado: el líder lo aplica,
+con las decisiones de arriba, y contesta al gateway. **Desde ese momento el
+archivo existe** y no se pierde aunque caigan dos nodos.
 
 ## Paso 6. La respuesta
 
 ```
-gateway → cliente   200 {"file_id": "b09b26855cb8d34d9b76f6fa6d8c0455"}
+gateway → cliente   200 {"file_id": "be3da0251acd267204163c4cadb41487"}
 ```
 
-El gateway escribe su línea de log. Esta es una línea real de otro put de las
-pruebas, con el mismo formato:
+El gateway escribe su línea de log. Esta es la de este put:
 
 ```json
-{"time":"2026-12-28T21:27:03.719Z","level":"INFO","msg":"petición","process":"gateway",
- "path":"/files/put","status":200,"duration_ms":22,
- "request_id":"RZZFIKTHH75MYO2U3NMX73OYOG","file_id":"18de0ba85dc06923c46451e31ad3392d"}
+{"time":"2026-12-30T16:28:02.325Z","level":"INFO","msg":"petición","process":"gateway",
+ "path":"/files/put","status":200,"duration_ms":19,
+ "request_id":"HAPEPVDF6ZG3SPHPULBJSVBNPB","file_id":"be3da0251acd267204163c4cadb41487"}
 ```
 
 Con el `request_id` se puede seguir la operación en los logs de todos los
@@ -199,19 +206,20 @@ El cliente apunta que node1 contestó (la próxima operación empezará por él)
 imprime el ID.
 
 *Lo que el sistema promete a partir de aquí:* el archivo aparece en `list` y en
-`query "clase"` desde cualquier gateway, y sus bytes están en el disco de tres
-nodos distintos.
+`query "clase"` desde cualquier gateway, sus bytes están en el disco de tres
+nodos distintos y su ficha, en el log de al menos tres. Todo esto tardó 19 ms.
 
 ## Después: leerlo
 
 ```
-tagfs get b09b26855cb8d34d9b76f6fa6d8c0455 -o copia.txt
+tagfs get be3da0251acd267204163c4cadb41487 -o copia.txt
 ```
 
-1. Cliente → gateway: `POST /files/get {"file_id": "b09b2685..."}`. Solo lee,
+1. Cliente → gateway: `POST /files/get {"file_id": "be3da025..."}`. Solo lee,
    así que no lleva `request_id`.
-2. Gateway → meta: `/meta/get {"user": "test01", "file_id": "b09b2685..."}`.
-   Meta devuelve la ficha, con el hash. Si fuera de otro usuario, diría
+2. Gateway → meta: `/meta/get {"user": "test01", "file_id": "be3da025..."}`.
+   El líder confirma con la mayoría que sigue siéndolo y devuelve la ficha, con
+   el hash. Si fuera de otro usuario, diría
    `FileNotFound`.
 3. Gateway → stores, en el orden del anillo: primero node3. Si no contesta en
    2 s, pregunta también a node1, y así. Se queda con la primera copia cuyo
@@ -234,12 +242,15 @@ paso 6. El archivo existe, pero el cliente no lo sabe.
    aviso nuevo y envía los bytes a node3, node1 y node5. Los stores ya tienen
    una copia sana y contestan que sí sin escribir nada.
 3. En `/meta/create`, meta ve que el `request_id` `R1` de `test01` ya
-   tiene resultado y devuelve el del primer intento: `{b09b2685..., 1}`. No
+   tiene resultado y devuelve el del primer intento: `{be3da025..., 1}`. No
    crea otra ficha.
-4. El cliente recibe `b09b2685...`, el mismo ID que si nada hubiera fallado.
+4. El cliente recibe `be3da025...`, el mismo ID que si nada hubiera fallado.
 
 Queda un aviso suelto del segundo intento, que caduca en 10 minutos y no hace
 daño: solo retrasa la limpieza de esos bytes si el archivo se borra.
+
+Lo mismo pasa si quien muere es el líder de meta: el gateway repite la petición
+con el líder nuevo, y el `request_id` evita que se haga dos veces.
 
 En la Fase 1 este caso creaba un segundo archivo. Por eso los clientes de Ray
 tenían `max_retries=0`.

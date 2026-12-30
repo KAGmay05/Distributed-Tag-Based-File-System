@@ -1,8 +1,7 @@
-# 3. Fichas: gateway, store, reparación, limpieza y cliente
+# 3. Fichas: gateway, store, meta, reparación, limpieza y cliente
 
 La reparación y la limpieza corren dentro del proceso gateway, pero tienen
 sus propias decisiones y sus propios fallos, así que van en fichas aparte.
-La ficha de meta y Raft está en su propia sección.
 
 ---
 
@@ -26,8 +25,8 @@ stores (los bytes). No guarda nada.
 
 **Estado.** Ninguno que haya que conservar. Tiene en memoria la lista de
 usuarios (leída de `users.json` al arrancar) y un registro de contraseñas ya
-comprobadas, para no repetir el cálculo de PBKDF2 en cada petición. Si se
-reinicia, no pierde nada.
+comprobadas, para no repetir el cálculo de PBKDF2 en cada petición, y cuál fue
+el último líder de meta que le contestó. Si se reinicia, no pierde nada.
 
 **Dependencias.** Meta para todo; los stores para `put` y `get`; `users.json`.
 
@@ -46,6 +45,10 @@ reinicia, no pierde nada.
   gasta CPU.
 - *El ID del archivo:* lo crea el gateway, 16 bytes al azar en hexadecimal.
 - *Cuánto espera:* 30 s por operación entera.
+- *A qué meta pregunta:* al último líder conocido. Si la réplica no es el líder,
+  contesta `NotLeader` con la dirección del que lo es. Si no responde en 3 s,
+  prueba otra, hasta 10 s en total. Solo repite lo que es seguro repetir:
+  lecturas, avisos y cambios con `request_id`.
 - *Dónde guarda las copias de un put:* el anillo da, para el hash del
   contenido, el orden de preferencia de los cinco nodos. Envía las copias a la
   vez a los tres primeros, con 8 s para cada una. Por cada nodo que falla,
@@ -81,13 +84,14 @@ limpieza los borra pasado el margen.
 |---|---|---|
 | Un store (o dos) | Usa suplentes al guardar; lee de otro nodo | Nada. El put puede tardar 8 s más |
 | Tantos stores que no hay 3 vivos | No puede confirmar 3 copias | `StorageUnavailable`, y el cliente prueba otro gateway |
-| Meta no contesta | Corta a los 10 s | `ServiceUnavailable`: "quizá se hizo". El cliente reintenta con el mismo `request_id` |
-| Este nodo está aislado de la red | No llega ni a meta ni a los otros stores | El cliente no puede conectar con él y pasa al siguiente gateway |
+| El líder de meta | Busca al nuevo y repite la petición | Unos segundos más de espera |
+| Meta no tiene mayoría | Corta a los 10 s | `ServiceUnavailable`: "quizá se hizo". El cliente reintenta con el mismo `request_id` |
+| Este nodo está aislado de la red | No llega a los otros stores, y su meta no tiene mayoría | El cliente no puede conectar con él y pasa al siguiente gateway |
 
 **Evidencia.** Pruebas de `native/internal/gateway` (`replicas_test.go`,
 `limit_test.go`...), las 25 pruebas de contrato de
 `tests/native/test_native_contract.py`, las de usuarios de
-`test_native_users.py` y las 23 de Docker, por ejemplo
+`test_native_users.py` y las 25 de Docker, por ejemplo
 `test_with_a_frozen_node_new_files_still_get_three_copies`. En el log se ve
 el efecto del suplente: con node2 congelado, un put tardó 8035 ms en vez de
 unos 20 ms.
@@ -163,6 +167,109 @@ copia dañada se detecta al leerla, y el gateway usa otra.
 
 ---
 
+## Meta (réplica de Raft)
+
+**Responsabilidad.** Guarda las fichas de los archivos, contesta las consultas
+por etiquetas y decide el orden de los cambios. Es la única parte del sistema
+en la que ese orden importa, y por eso la única que necesita consenso.
+
+**Ubicación.** Un proceso en cada nodo, puerto 8102. El log va en `/data/raft`,
+en el mismo volumen que el store. Código en `native/internal/meta` (fichas,
+servidor y el cliente que usa el gateway) y `native/internal/raft` (el
+consenso, que no sabe nada de archivos).
+
+**Entradas y salidas.**
+
+| Entra | Sale |
+|---|---|
+| Del gateway: `/meta/intent`, `/meta/create`, `/meta/get`, cambios de etiquetas, nombre y borrado, consultas y `/meta/content-in-use` | El resultado, el error del contrato, o `NotLeader` con la dirección del líder |
+| De las otras réplicas: `/raft/messages` | A las otras réplicas: `/raft/messages` |
+
+**Estado.**
+
+- *En disco:* el log de Raft (la lista de comandos) y `state.json`, con el
+  mandato actual y a quién votó en él.
+- *En memoria:* las fichas, el índice de etiquetas de cada usuario, los avisos
+  de put y el resultado de cada `request_id`. Todo sale de aplicar el log en
+  orden, así que al arrancar se reconstruye.
+
+**Dependencias.** Su disco y otras dos réplicas: necesita ser parte de una
+mayoría de 3.
+
+**Protocolo.** HTTP + JSON. Raft usa dos preguntas, cada una con su respuesta:
+
+| Mensaje | Para qué |
+|---|---|
+| `vote-request` / `vote-response` | pedir el voto, diciendo cómo de al día está el log propio |
+| `append-request` / `append-response` | enviar entradas del log, decir hasta dónde está confirmado y, vacío, servir de señal de que el líder vive |
+
+**Cómo decide.** Cada cambio es un comando ("crea esta ficha", "añade esta
+etiqueta"), y Raft consigue que las cinco réplicas tengan los mismos comandos en
+el mismo orden. Un comando da siempre el mismo resultado, así que las cinco
+acaban con el mismo estado. Para eso no puede depender del nodo que lo aplica:
+la hora, por ejemplo, la pone el líder y viaja dentro del comando.
+
+- *Quién es el líder:* el líder da señales cada 100 ms. Si una réplica no las
+  recibe durante un tiempo al azar de entre 0,5 y 1 s, sube el mandato y pide el
+  voto. Gana con 3 votos, y cada réplica vota una sola vez por mandato: no puede
+  haber dos líderes en el mismo. El azar evita que se presenten todas a la vez.
+- *A quién vota:* solo a quien tenga el log al menos tan al día como el suyo. Un
+  cambio confirmado está en 3 réplicas y ganar exige 3 votos; dos grupos de 3
+  entre 5 siempre comparten una, y esa no vota a quien no lo tenga. Así el líder
+  nuevo siempre tiene todo lo confirmado.
+- *Cuándo un cambio está hecho:* el líder lo escribe en su disco y lo envía.
+  Cuando 3 de 5 lo tienen en disco está confirmado; entonces lo aplica y
+  contesta. Las demás lo aplican al saberlo.
+- *Si los logs no coinciden:* manda el del líder. La réplica que tiene otra cosa
+  la sustituye. Solo puede perderse así algo que nunca se confirmó.
+- *Cómo lee:* también por el log, con una marca que no cambia nada. Un líder que
+  se quedó aislado y aún no lo sabe no puede confirmarla, así que no contesta
+  con datos viejos.
+- *Si le llega un `request_id` repetido:* devuelve el resultado guardado sin
+  volver a hacer el cambio.
+
+**Por qué este diseño.**
+
+- *Raft y no primario con respaldo:* con un respaldo, si la red se parte puede
+  haber dos primarios. Con mayoría, solo un lado puede tenerla.
+- *Guardar en disco antes de votar o de contestar:* si no, una réplica podría
+  reiniciarse y votar dos veces, u olvidar un cambio que ya contó para la
+  mayoría.
+- *El índice dentro de meta:* en la Fase 1 el índice estaba en otros actores y
+  podía quedarse atrás. Aquí la ficha y su índice cambian con el mismo comando.
+- *Suma de comprobación en cada entrada:* si el nodo cae a mitad de una
+  escritura, el trozo incompleto del final se detecta y se descarta. Esa entrada
+  aún no se había confirmado a nadie. Si el daño está en otro sitio, la réplica
+  no arranca, en vez de inventarse un log.
+
+**Fallo propio.** Si cae una réplica que no es el líder, no se nota. Si cae el
+líder, las demás eligen otro y el gateway repite la petición con él. Al volver,
+la réplica lee su log y el líder le envía lo que se perdió. Si queda un cambio
+sin respuesta, la petición se puede repetir: el `request_id` evita hacerlo dos
+veces.
+
+**Fallo de una dependencia.**
+
+| Falla | Qué hace meta |
+|---|---|
+| Una o dos réplicas | Sigue: quedan 3 |
+| Tres réplicas, o este nodo queda en el lado pequeño de una partición | No confirma ni contesta lecturas: `ServiceUnavailable` hasta que vuelva la mayoría |
+| Su disco no deja escribir | Se detiene, y con ella el nodo. No puede prometer lo que no ha guardado |
+
+**Límites.** El log no se compacta: crece siempre, también con las lecturas, y al
+arrancar se aplica entero. Y Raft cuenta con que el disco no se pierde: una
+réplica que vuelve vacía recibe todo del líder, pero si justo entonces hay otras
+dos caídas podría faltar un cambio confirmado.
+
+**Evidencia.** Simulaciones en `native/internal/raft` con mensajes perdidos,
+repetidos, retrasados y nodos que caen a mitad de una escritura, que comprueban
+que nunca hay dos líderes en un mandato y que todas las réplicas aplican lo
+mismo; `TestAnIsolatedLeaderNeverAnswersWithOldData` en `meta`; y en Docker,
+`test_with_two_dead_nodes_and_one_the_meta_leader_everything_still_works` y
+`test_files_survive_when_every_node_is_killed_and_restarted`.
+
+---
+
 ## Reparación
 
 **Responsabilidad.** Que cada contenido vuelva a tener 3 copias en nodos vivos
@@ -178,6 +285,9 @@ Escribe en el log cada "copia reparada".
 **Estado.** Ninguno: cada ronda empieza de cero con lo que contestan los stores.
 
 **Dependencias.** Los cinco stores. No necesita meta.
+
+**Protocolo.** HTTP + JSON, los mismos mensajes del store que usa el gateway.
+Las reparaciones de los distintos nodos no se hablan entre ellas.
 
 **Cómo decide.** En cada ronda:
 
@@ -228,6 +338,9 @@ nunca antes.
 
 **Dependencias.** Los cinco stores y meta.
 
+**Protocolo.** HTTP + JSON, con los mensajes del store y de meta. Las limpiezas
+de los distintos nodos tampoco se hablan entre ellas.
+
 **Cómo decide.** Las protecciones, en el orden en que se aplican:
 
 1. Si meta no contesta, no se borra nada en esta ronda.
@@ -236,7 +349,7 @@ nunca antes.
    ya está en uso cuando se pregunta a meta. Así no se puede borrar un put a
    medias.
 3. Si parecen huérfanos más de la mitad de los contenidos (y al menos 10), no
-   se borra ninguno: lo más probable es que meta se haya reiniciado vacío.
+   se borra ninguno: lo más probable es que meta haya perdido sus datos.
 4. Una copia de más solo se borra si los tres nodos que deben tenerla la tienen
    **sana** (se comprueba con `has`, que lee los bytes).
 5. Un huérfano solo se borra cuando lleva sin usarse todo el margen.
@@ -253,9 +366,10 @@ puts y la limpieza sería otro punto que falla. Con el aviso de put, el orden
 de las preguntas y el margen, la limpieza no necesita parar a nadie.
 
 **Fallo propio y de las dependencias.** Si falla un borrado, se reintenta en la
-siguiente ronda (`test_a_removal_that_fails_is_retried`). Si meta se congela,
-no borra nada (`test_with_the_meta_frozen_nothing_is_removed`). Un nodo aislado
-solo se ve a sí mismo y no llega a meta, así que no borra nada
+siguiente ronda (`test_a_removal_that_fails_is_retried`). Si meta no
+tiene mayoría, no borra nada
+(`test_without_a_majority_of_metas_nothing_is_removed`). Un nodo aislado solo se
+ve a sí mismo y su meta no puede contestar, así que tampoco borra
 (`test_an_isolated_node_that_comes_back_ends_with_three_copies`).
 
 **Lo que vimos al probarlo.** La reparación no pregunta a meta, así que no
@@ -328,7 +442,7 @@ usuario lo verá con `list`.
 | Falla | Qué pasa |
 |---|---|
 | Un gateway muerto o aislado | La conexión falla enseguida y pasa al siguiente |
-| Un gateway congelado | Acepta la conexión y no contesta: espera 40 s y pasa al siguiente. Después empieza por el que contestó y ya no vuelve a esperar |
+| Un gateway congelado | Acepta la conexión y no contesta: espera 40 s y pasa al siguiente. En una sesión interactiva empieza después por el que contestó y ya no vuelve a esperar; con órdenes sueltas espera en cada una, porque cada orden es un programa nuevo |
 | Todos los gateways | `ServiceUnavailable`, con el `request_id` si era un cambio |
 
 **Evidencia.** `test_the_client_skips_a_frozen_gateway` (entre 30 y 70 s),
